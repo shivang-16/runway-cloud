@@ -1,5 +1,6 @@
 import { getGitHubContextForUser } from "@/lib/github/server";
 import { getAuthenticatedProjects } from "@/lib/projects/server";
+import { getRuntimeUsageSummary } from "@/lib/utho/usage";
 import { ProjectsDashboard } from "@/components/dashboard/projects-dashboard";
 import type { DashboardProject } from "@/components/dashboard/projects-section";
 import { connectDB } from "@/lib/db";
@@ -50,10 +51,13 @@ export default async function DashboardPage() {
     status: latestByProject.get(String(project._id)) ?? null,
   }));
 
+  const usage = await getRuntimeUsageSummary(projects.length).catch(() => null);
+
   return (
     <ProjectsDashboard
       projects={projects}
       githubConnected={github.connected && !github.scopeError}
+      initialUsage={usage}
     />
   );
 }

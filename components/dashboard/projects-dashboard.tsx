@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { DashboardSidebar } from "@/components/dashboard/dashboard-sidebar";
 import { NewProjectDialog } from "@/components/dashboard/new-project-dialog";
+import { UsagePanel } from "@/components/dashboard/usage-panel";
 import {
   EmptyProjectsState,
   ProjectsGrid,
@@ -10,15 +11,18 @@ import {
   useFilteredProjects,
   type DashboardProject,
 } from "@/components/dashboard/projects-section";
+import type { RuntimeUsageSummary } from "@/lib/utho/usage";
 
 type ProjectsDashboardProps = {
   projects: DashboardProject[];
   githubConnected: boolean;
+  initialUsage?: RuntimeUsageSummary | null;
 };
 
 export function ProjectsDashboard({
   projects,
   githubConnected,
+  initialUsage = null,
 }: ProjectsDashboardProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -38,8 +42,12 @@ export function ProjectsDashboard({
           />
         </div>
 
-        <div className="mx-auto max-w-[1400px] px-6 py-6">
-          <section className="min-w-0">
+        <div className="mx-auto grid max-w-[1400px] gap-8 px-6 py-6 lg:grid-cols-[280px_minmax(0,1fr)]">
+          <aside className="order-2 space-y-6 lg:order-1">
+            <UsagePanel initialUsage={initialUsage} variant="compact" />
+          </aside>
+
+          <section className="order-1 min-w-0 lg:order-2">
             {projects.length === 0 ? (
               <EmptyProjectsState onCreateProject={() => setDialogOpen(true)} />
             ) : filtered.length === 0 ? (
