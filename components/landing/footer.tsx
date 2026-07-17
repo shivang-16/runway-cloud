@@ -14,30 +14,16 @@ export function LandingFooter() {
               <span className="text-lg font-semibold">Runway</span>
             </Link>
             <p className="mt-2 max-w-sm text-sm text-zinc-500">
-              Deploy applications from Git. Build, ship, and scale without the
-              complexity.
+              Deploy apps from GitHub to a live subdomain. Logs, env vars, and
+              host usage included.
             </p>
           </div>
-          <SignUpButton mode="redirect">
+          <SignUpButton mode="redirect" forceRedirectUrl="/dashboard">
             <Button size="lg">Start deploying →</Button>
           </SignUpButton>
         </div>
-        <div className="mt-12 flex flex-wrap gap-6 text-sm text-zinc-600">
-          <a href="#" className="hover:text-zinc-400">
-            Docs
-          </a>
-          <a href="#" className="hover:text-zinc-400">
-            Pricing
-          </a>
-          <a href="#" className="hover:text-zinc-400">
-            GitHub
-          </a>
-          <a href="#" className="hover:text-zinc-400">
-            Discord
-          </a>
-        </div>
-        <p className="mt-8 text-xs text-zinc-700">
-          © {new Date().getFullYear()} Runway. All rights reserved.
+        <p className="mt-12 text-xs text-zinc-700">
+          © {new Date().getFullYear()} Runway. Early access.
         </p>
       </div>
     </footer>

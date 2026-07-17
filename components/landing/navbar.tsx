@@ -6,14 +6,12 @@ import {
   SignUpButton,
   UserButton,
 } from "@clerk/nextjs";
-import { ChevronDown, TrainFront } from "lucide-react";
+import { TrainFront } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 
 const navLinks = [
-  { label: "Product", href: "#features" },
-  { label: "Developers", href: "#features" },
-  { label: "Pricing", href: "#features" },
+  { label: "Product", href: "#product" },
 ];
 
 export function LandingNavbar() {
@@ -30,10 +28,9 @@ export function LandingNavbar() {
             <a
               key={link.label}
               href={link.href}
-              className="flex items-center gap-1 text-sm text-zinc-400 transition-colors hover:text-white"
+              className="text-sm text-zinc-400 transition-colors hover:text-white"
             >
               {link.label}
-              <ChevronDown className="h-3.5 w-3.5 opacity-50" />
             </a>
           ))}
         </nav>
