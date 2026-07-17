@@ -74,6 +74,14 @@ function runSsh(
     "StrictHostKeyChecking=no",
     "-o",
     "UserKnownHostsFile=/dev/null",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=4",
+    "-o",
+    "TCPKeepAlive=yes",
+    "-o",
+    "ConnectTimeout=20",
     "-p",
     String(config.sshPort),
   ];
@@ -179,11 +187,80 @@ export async function execSshScript(
   });
 }
 
+/** Retry a full remote bash script (handles sshd connection resets). */
+export async function execSshScriptWithRetry(
+  script: string,
+  options: {
+    env?: Record<string, string>;
+    onLine?: SshLineHandler;
+    attempts?: number;
+    delayMs?: number;
+    /** Only retry these exit codes (default: SSH drops). Real script failures should not rebuild. */
+    retryExitCodes?: number[];
+  } = {},
+): Promise<number> {
+  const attempts = options.attempts ?? 5;
+  const delayMs = options.delayMs ?? 2500;
+  // 255 = ssh failure; 1 sometimes when ssh dies before remote bash starts
+  const retryExitCodes = options.retryExitCodes ?? [255, 1];
+  let lastCode = 1;
+
+  for (let i = 1; i <= attempts; i++) {
+    lastCode = await execSshScript(script, {
+      env: options.env,
+      onLine: options.onLine,
+    });
+
+    if (lastCode === 0) return 0;
+
+    const shouldRetry = retryExitCodes.includes(lastCode);
+    if (!shouldRetry || i >= attempts) {
+      return lastCode;
+    }
+
+    await options.onLine?.(
+      `SSH session failed (exit ${lastCode}), retrying in ${delayMs * i}ms (${i}/${attempts})...`,
+      "stderr",
+    );
+    await new Promise((r) => setTimeout(r, delayMs * i));
+  }
+
+  return lastCode;
+}
+
 export async function execSshCommand(
   command: string,
   onLine?: SshLineHandler,
 ): Promise<number> {
   return runSsh([command], { onLine });
+}
+
+/** Retry a remote command a few times (handles brief SSH drops). */
+export async function execSshCommandWithRetry(
+  command: string,
+  options: {
+    onLine?: SshLineHandler;
+    attempts?: number;
+    delayMs?: number;
+  } = {},
+): Promise<number> {
+  const attempts = options.attempts ?? 3;
+  const delayMs = options.delayMs ?? 1500;
+  let lastCode = 1;
+
+  for (let i = 1; i <= attempts; i++) {
+    lastCode = await execSshCommand(command, options.onLine);
+    if (lastCode === 0) return 0;
+    if (i < attempts) {
+      await options.onLine?.(
+        `SSH command failed (exit ${lastCode}), retrying ${i}/${attempts - 1}...`,
+        "stderr",
+      );
+      await new Promise((r) => setTimeout(r, delayMs * i));
+    }
+  }
+
+  return lastCode;
 }
 
 /** Run a remote command and capture full stdout/stderr. */

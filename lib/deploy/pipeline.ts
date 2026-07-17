@@ -1,4 +1,5 @@
 import { connectDB } from "@/lib/db";
+import { decryptEnvVars } from "@/lib/crypto/env-secrets";
 import { analyzeRepository } from "@/lib/deploy/analyzer";
 import { getGitHubAccessToken } from "@/lib/github/server";
 import { deployProjectToRuntimeHost } from "@/lib/runtime/deploy";
@@ -98,7 +99,23 @@ export async function runDeploymentPipeline(deploymentId: string) {
       repoFullName: project.repoFullName,
       defaultBranch: project.defaultBranch,
       clerkId: deployment.clerkId,
+      rootDirectory: project.rootDirectory ?? "./",
     });
+
+    await appendDeploymentLog(
+      deploymentId,
+      `Root directory: ${project.rootDirectory || "./"}`,
+    );
+
+    const decryptedEnv = decryptEnvVars(
+      (project.envVars ?? []) as Array<{ key: string; value?: string }>,
+    );
+    await appendDeploymentLog(
+      deploymentId,
+      decryptedEnv.length > 0
+        ? `Environment variables: ${decryptedEnv.length} configured (${decryptedEnv.map((e) => e.key).join(", ")})`
+        : "Environment variables: none configured",
+    );
 
     await appendDeploymentLog(
       deploymentId,
@@ -153,6 +170,10 @@ export async function runDeploymentPipeline(deploymentId: string) {
       deploymentId: String(deployment._id),
       hasDockerfile: analysis.hasDockerfile,
       rootFiles: analysis.rootFiles,
+      rootDirectory: project.rootDirectory ?? "./",
+      envVars: decryptedEnv,
+      buildCommand: project.buildCommand ?? "",
+      installCommand: project.installCommand ?? "",
       onLine: async (line, stream) => {
         const level = stream === "stderr" ? "warn" : "info";
         await appendDeploymentLog(deploymentId, line, level);

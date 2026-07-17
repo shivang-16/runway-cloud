@@ -104,6 +104,7 @@ export async function analyzeRepository(input: {
   repoFullName: string;
   defaultBranch: string;
   clerkId: string;
+  rootDirectory?: string;
 }): Promise<RepoAnalysis> {
   const token = await getGitHubAccessToken(input.clerkId);
 
@@ -111,10 +112,17 @@ export async function analyzeRepository(input: {
     throw new Error("GitHub token not available for repository analysis");
   }
 
-  const contents = await githubFetch<GitHubContentItem[]>(
-    `/repos/${input.repoFullName}/contents?ref=${encodeURIComponent(input.defaultBranch)}`,
-    token,
-  );
+  const rootDir = (input.rootDirectory ?? "./")
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "");
+
+  const contentsPath = rootDir
+    ? `/repos/${input.repoFullName}/contents/${rootDir}?ref=${encodeURIComponent(input.defaultBranch)}`
+    : `/repos/${input.repoFullName}/contents?ref=${encodeURIComponent(input.defaultBranch)}`;
+
+  const contents = await githubFetch<GitHubContentItem[]>(contentsPath, token);
 
   const rootFiles = (contents ?? [])
     .filter((item) => item.type === "file")
@@ -126,11 +134,13 @@ export async function analyzeRepository(input: {
     rootFiles.includes("docker-compose.yaml");
 
   const fileContents: Record<string, string> = {};
+  const packagePath = rootDir ? `${rootDir}/package.json` : "package.json";
+  const dockerfilePath = rootDir ? `${rootDir}/Dockerfile` : "Dockerfile";
 
   if (rootFiles.includes("package.json")) {
     const text = await fetchFileText(
       input.repoFullName,
-      "package.json",
+      packagePath,
       token,
       input.defaultBranch,
     );
@@ -140,7 +150,7 @@ export async function analyzeRepository(input: {
   const dockerfilePreview = hasDockerfile
     ? await fetchFileText(
         input.repoFullName,
-        "Dockerfile",
+        dockerfilePath,
         token,
         input.defaultBranch,
       )

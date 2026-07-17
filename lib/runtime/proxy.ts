@@ -1,4 +1,7 @@
-import { execSshScript, type SshLineHandler } from "@/lib/runtime/ssh";
+import {
+  execSshScriptWithRetry,
+  type SshLineHandler,
+} from "@/lib/runtime/ssh";
 
 function shellEscape(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -26,22 +29,17 @@ export function buildPublicAppUrl(slug: string, baseDomain?: string | null) {
   return `http://${sub}.${domain}`;
 }
 
-/**
- * Ensure nginx is installed and write a per-app vhost:
- *   {subdomain}.{baseDomain} → 127.0.0.1:{port}
- */
-export async function ensureAppProxyRoute(params: {
+/** Bash fragment: install nginx (if needed) and write the app vhost. */
+export function buildAppProxyRouteScript(params: {
   slug: string;
   port: number;
   baseDomain: string;
-  onLine?: SshLineHandler;
-}): Promise<{ subdomain: string; hostname: string }> {
+}): { script: string; subdomain: string; hostname: string } {
   const subdomain = toAppSubdomain(params.slug);
   const hostname = `${subdomain}.${params.baseDomain}`;
   const confName = `runway-${subdomain}.conf`;
 
   const script = `
-set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 if ! command -v nginx >/dev/null 2>&1; then
@@ -102,9 +100,31 @@ ln -sfn /etc/nginx/sites-available/${shellEscape(confName)} /etc/nginx/sites-ena
 nginx -t
 systemctl reload nginx || systemctl restart nginx
 echo "Proxy ready: http://${hostname} -> 127.0.0.1:${params.port}"
-`;
+`.trim();
 
-  const code = await execSshScript(script, { onLine: params.onLine });
+  return { script, subdomain, hostname };
+}
+
+/**
+ * Ensure nginx is installed and write a per-app vhost:
+ *   {subdomain}.{baseDomain} → 127.0.0.1:{port}
+ */
+export async function ensureAppProxyRoute(params: {
+  slug: string;
+  port: number;
+  baseDomain: string;
+  onLine?: SshLineHandler;
+}): Promise<{ subdomain: string; hostname: string }> {
+  const { script, subdomain, hostname } = buildAppProxyRouteScript(params);
+
+  const code = await execSshScriptWithRetry(
+    `set -euo pipefail\n${script}`,
+    {
+      onLine: params.onLine,
+      attempts: 4,
+      delayMs: 2500,
+    },
+  );
   if (code !== 0) {
     throw new Error(`Failed to configure nginx proxy for ${hostname}`);
   }

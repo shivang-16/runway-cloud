@@ -1,10 +1,13 @@
 import { buildAutoDockerfileGeneratorScript } from "@/lib/runtime/dockerfile";
 import { getRuntimeHostConfig } from "@/lib/runtime/config";
 import {
+  buildAppProxyRouteScript,
   buildPublicAppUrl,
-  ensureAppProxyRoute,
 } from "@/lib/runtime/proxy";
-import { execSshCommand, execSshScript, type SshLineHandler } from "@/lib/runtime/ssh";
+import {
+  execSshScriptWithRetry,
+  type SshLineHandler,
+} from "@/lib/runtime/ssh";
 
 export type RuntimeDeployParams = {
   slug: string;
@@ -15,6 +18,10 @@ export type RuntimeDeployParams = {
   deploymentId: string;
   hasDockerfile: boolean;
   rootFiles: string[];
+  rootDirectory?: string;
+  envVars?: Array<{ key: string; value: string }>;
+  buildCommand?: string;
+  installCommand?: string;
   onLine: SshLineHandler;
 };
 
@@ -30,12 +37,25 @@ function shellEscape(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-export async function ensureRuntimeHostReady(onLine: SshLineHandler) {
-  const script = `
-set -euo pipefail
+function normalizeRootDirectory(value?: string) {
+  const raw = (value ?? "./").trim() || "./";
+  const cleaned = raw
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "");
+  if (!cleaned || cleaned === ".") return "";
+  if (cleaned.includes("..")) {
+    throw new Error("Root directory cannot contain '..'");
+  }
+  return cleaned;
+}
+
+/** Bash fragment: ensure docker/git/python are present (no set -e wrapper). */
+export function buildRuntimeHostReadyScript(): string {
+  return `
 if ! command -v docker >/dev/null 2>&1; then
   echo "Installing Docker..."
-  # Prefer apt packages — get.docker.com may fail on older Ubuntu
   if apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 2>/dev/null; then
     systemctl enable docker || true
     systemctl start docker || true
@@ -57,11 +77,22 @@ fi
 mkdir -p /var/runway/apps
 docker info >/dev/null
 echo "Runtime host ready"
-`;
+`.trim();
+}
 
-  const code = await execSshScript(script, { onLine });
+export async function ensureRuntimeHostReady(onLine: SshLineHandler) {
+  const code = await execSshScriptWithRetry(
+    `set -euo pipefail\n${buildRuntimeHostReadyScript()}`,
+    {
+      onLine,
+      attempts: 5,
+      delayMs: 3000,
+    },
+  );
   if (code !== 0) {
-    throw new Error("Failed to prepare runtime host");
+    throw new Error(
+      "Failed to prepare runtime host (SSH connection to the VM kept resetting). Wait ~30s and redeploy.",
+    );
   }
 }
 
@@ -76,21 +107,145 @@ ${buildAutoDockerfileGeneratorScript()}
 `.trim();
 }
 
-export function buildRuntimeDeployScript(params: RuntimeDeployParams): {
+function buildDockerEnvFlags(
+  envVars?: Array<{ key: string; value: string }>,
+) {
+  if (!envVars?.length) return "";
+
+  return envVars
+    .filter((item) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(item.key))
+    .map((item) => `-e ${shellEscape(`${item.key}=${item.value}`)}`)
+    .join(" \\\n  ");
+}
+
+function buildEnvFileContents(
+  envVars?: Array<{ key: string; value: string }>,
+) {
+  if (!envVars?.length) return "";
+  return envVars
+    .filter((item) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(item.key))
+    .map((item) => `${item.key}=${item.value.replace(/\n/g, "\\n")}`)
+    .join("\n");
+}
+
+function buildDockerfileEnvInjectBlock(
+  envVars?: Array<{ key: string; value: string }>,
+) {
+  if (!envVars?.length) return "";
+
+  // Escape for Dockerfile ENV "KEY=value" lines (build-time NEXT_PUBLIC_* etc.)
+  const lines = envVars
+    .filter((item) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(item.key))
+    .map((item) => {
+      const escaped = item.value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\$/g, "\\$");
+      return `ENV ${item.key}="${escaped}"`;
+    });
+
+  if (!lines.length) return "";
+
+  return `
+echo "Injecting ${lines.length} env vars into Dockerfile for build..."
+python3 - <<'PY'
+from pathlib import Path
+path = Path("Dockerfile")
+text = path.read_text()
+inject = """
+${lines.join("\n")}
+""".strip() + "\\n"
+# Insert ENV block before the first RUN that looks like a build step
+markers = (
+    "RUN pnpm exec turbo",
+    "RUN pnpm run build",
+    "RUN pnpm --filter",
+    "RUN npm run build",
+    "RUN yarn build",
+    "RUN npx next build",
+)
+idx = -1
+for marker in markers:
+    pos = text.find(marker)
+    if pos != -1 and (idx == -1 or pos < idx):
+        idx = pos
+if idx == -1:
+    # Fallback: append before EXPOSE
+    pos = text.find("EXPOSE ")
+    idx = pos if pos != -1 else len(text)
+path.write_text(text[:idx] + inject + "\\n" + text[idx:])
+print("Dockerfile env inject done")
+PY
+`.trim();
+}
+
+export function buildRuntimeDeployScript(
+  params: RuntimeDeployParams & { baseDomain?: string | null },
+): {
   script: string;
   env: Record<string, string>;
+  hostname: string | null;
 } {
   const containerName = `runway-${params.slug}`.replace(/[^a-zA-Z0-9-]/g, "-");
   const imageTag = `runway-${params.slug}:${params.deploymentId.slice(-8)}`;
   const appDir = `/var/runway/apps/${params.slug}`;
+  const rootDirectory = normalizeRootDirectory(params.rootDirectory);
+  const dockerEnvFlags = buildDockerEnvFlags(params.envVars);
+  const envFileContents = buildEnvFileContents(params.envVars);
+  const envCount = params.envVars?.length ?? 0;
+  const envFileBlock =
+    envCount > 0
+      ? `
+echo "Writing ${envCount} environment variables for build/runtime..."
+cat > .env <<'RUNWAY_ENV'
+${envFileContents}
+RUNWAY_ENV
+cp .env .env.production
+# Also place .env in package dir for Next.js monorepos (apps/web etc.)
+if [ -n "$ROOT_DIR" ] && [ -d "$ROOT_DIR" ]; then
+  cp .env "$ROOT_DIR/.env"
+  cp .env "$ROOT_DIR/.env.production"
+  echo "Copied .env into $ROOT_DIR"
+fi
+if [ -f .runway-package-filter ]; then
+  PKG=$(cat .runway-package-filter)
+  for dir in "apps/$PKG" "packages/$PKG"; do
+    if [ -d "$dir" ]; then
+      cp .env "$dir/.env"
+      cp .env "$dir/.env.production"
+      echo "Copied .env into $dir"
+    fi
+  done
+fi
+`
+      : `
+echo "No environment variables configured for this project"
+`;
+
+  const dockerfileEnvInject =
+    envCount > 0 ? buildDockerfileEnvInjectBlock(params.envVars) : "";
+
+  const proxy =
+    params.baseDomain != null && params.baseDomain.trim() !== ""
+      ? buildAppProxyRouteScript({
+          slug: params.slug,
+          port: params.port,
+          baseDomain: params.baseDomain.trim(),
+        })
+      : null;
 
   const script = `
 set -euo pipefail
+
+echo "Preparing runtime host..."
+${buildRuntimeHostReadyScript()}
+
 APP_DIR=${shellEscape(appDir)}
 CONTAINER=${shellEscape(containerName)}
 IMAGE=${shellEscape(imageTag)}
 PORT=${params.port}
 BRANCH=${shellEscape(params.branch)}
+ROOT_DIR=${shellEscape(rootDirectory)}
 
 echo "Stopping old container if present..."
 docker stop "$CONTAINER" 2>/dev/null || true
@@ -105,19 +260,48 @@ echo "Cloning ${params.repoFullName}@${params.branch}"
 git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
 cd "$APP_DIR"
 
+if [ -n "$ROOT_DIR" ]; then
+  echo "Using root directory: $ROOT_DIR"
+  if [ ! -d "$ROOT_DIR" ]; then
+    echo "Root directory not found: $ROOT_DIR"
+    exit 1
+  fi
+  # Turbo/pnpm monorepos must install from the repo root. Treat ROOT_DIR as the
+  # package to filter (e.g. apps/web → web) instead of narrowing the build context.
+  if [ -f pnpm-workspace.yaml ] || [ -f turbo.json ] || [ -f nx.json ] || [ -f lerna.json ]; then
+    PKG_FILTER=$(basename "$ROOT_DIR")
+    echo "Monorepo at repo root — keeping context here, package filter: $PKG_FILTER"
+    printf '%s' "$PKG_FILTER" > .runway-package-filter
+  else
+    cd "$ROOT_DIR"
+  fi
+fi
+
+${envFileBlock}
+
 ${buildDockerfileWriteBlock(params.hasDockerfile)}
+
+${dockerfileEnvInject}
 
 echo "Building Docker image $IMAGE"
 docker build -t "$IMAGE" .
 
-echo "Starting container on port $PORT"
+echo "Starting container on port $PORT with env file"
+ENV_FILE_ARGS=""
+if [ -f "$APP_DIR/.env" ]; then
+  ENV_FILE_ARGS="--env-file $APP_DIR/.env"
+elif [ -f .env ]; then
+  ENV_FILE_ARGS="--env-file $(pwd)/.env"
+fi
+
 docker run -d \\
   --name "$CONTAINER" \\
   --restart unless-stopped \\
   -p "$PORT:3000" \\
   -e PORT=3000 \\
   -e HOSTNAME=0.0.0.0 \\
-  "$IMAGE"
+  $ENV_FILE_ARGS \\
+  ${dockerEnvFlags ? `${dockerEnvFlags} \\\n  ` : ""}"$IMAGE"
 
 echo "Waiting for container to stay healthy..."
 for i in 1 2 3 4 5 6; do
@@ -132,7 +316,6 @@ for i in 1 2 3 4 5 6; do
     docker logs "$CONTAINER" 2>&1 | tail -n 40 || true
     exit 1
   fi
-  # restarting loop — give it a moment, then fail with logs
   if [ "$i" -eq 6 ]; then
     echo "Container did not become healthy (status=$STATUS). Logs:"
     docker logs "$CONTAINER" 2>&1 | tail -n 40 || true
@@ -142,6 +325,17 @@ for i in 1 2 3 4 5 6; do
 done
 
 docker ps --filter "name=$CONTAINER"
+
+${
+  proxy
+    ? `
+echo "Configuring subdomain proxy..."
+${proxy.script}
+`
+    : ""
+}
+
+echo "Deploy complete"
 `;
 
   return {
@@ -150,6 +344,7 @@ docker ps --filter "name=$CONTAINER"
       GITHUB_TOKEN: params.githubToken,
       REPO_FULL_NAME: params.repoFullName,
     },
+    hostname: proxy?.hostname ?? null,
   };
 }
 
@@ -157,49 +352,36 @@ export async function deployProjectToRuntimeHost(
   params: RuntimeDeployParams,
 ): Promise<RuntimeDeployResult> {
   const config = getRuntimeHostConfig();
+  const containerName = `runway-${params.slug}`.replace(/[^a-zA-Z0-9-]/g, "-");
 
-  await ensureRuntimeHostReady(params.onLine);
+  // One SSH session: host ready + clone/build/run + nginx proxy.
+  // Avoids sshd MaxStartups resets from rapid back-to-back connections.
+  const { script, env, hostname } = buildRuntimeDeployScript({
+    ...params,
+    baseDomain: config.baseDomain,
+  });
 
-  const { script, env } = buildRuntimeDeployScript(params);
-  const code = await execSshScript(script, {
+  const code = await execSshScriptWithRetry(script, {
     env,
     onLine: params.onLine,
+    attempts: 4,
+    delayMs: 4000,
+    // Only reconnect on SSH transport failures — don't rebuild after a real script error.
+    retryExitCodes: [255],
   });
 
   if (code !== 0) {
-    throw new Error(`Remote deploy failed with exit code ${code}`);
-  }
-
-  const containerName = `runway-${params.slug}`.replace(/[^a-zA-Z0-9-]/g, "-");
-
-  const verifyCode = await execSshCommand(
-    `docker ps --filter name=${shellEscape(containerName)} --format '{{.Names}} {{.Status}}'`,
-    params.onLine,
-  );
-
-  if (verifyCode !== 0) {
-    throw new Error("Deployed container verification failed");
-  }
-
-  let liveUrl = `http://${config.hostIp}:${params.port}`;
-  let hostname: string | null = null;
-
-  if (config.baseDomain) {
-    await params.onLine?.(
-      `Configuring subdomain on ${config.baseDomain}...`,
-      "stdout",
+    throw new Error(
+      code === 255
+        ? "SSH connection to the runtime host reset during deploy. Wait ~30s and redeploy."
+        : `Remote deploy failed with exit code ${code}`,
     );
-    const route = await ensureAppProxyRoute({
-      slug: params.slug,
-      port: params.port,
-      baseDomain: config.baseDomain,
-      onLine: params.onLine,
-    });
-    hostname = route.hostname;
-    liveUrl =
-      buildPublicAppUrl(params.slug, config.baseDomain) ??
-      `http://${route.hostname}`;
   }
+
+  const liveUrl =
+    (config.baseDomain
+      ? buildPublicAppUrl(params.slug, config.baseDomain)
+      : null) ?? `http://${config.hostIp}:${params.port}`;
 
   return {
     containerName,

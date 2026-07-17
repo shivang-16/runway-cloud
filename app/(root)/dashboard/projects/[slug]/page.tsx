@@ -2,6 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import { notFound } from "next/navigation";
 import { connectDB } from "@/lib/db";
 import { getLatestDeploymentForProject } from "@/lib/deploy/pipeline";
+import { serializeProjectSettings } from "@/lib/projects/server";
 import { Project } from "@/models/project";
 import { ProjectDetailView } from "@/components/dashboard/project-detail-view";
 import type { DeploymentSnapshot } from "@/components/dashboard/project-panels";
@@ -31,6 +32,8 @@ export default async function ProjectPage({
     notFound();
   }
 
+  const settings = serializeProjectSettings(project, { revealEnv: false });
+
   const latestDeployment = await getLatestDeploymentForProject(
     String(project._id),
   );
@@ -57,13 +60,14 @@ export default async function ProjectPage({
             level: "info" | "success" | "warn" | "error";
             message: string;
           }) => ({
-          timestamp:
-            log.timestamp instanceof Date
-              ? log.timestamp.toISOString()
-              : String(log.timestamp ?? ""),
-          level: log.level,
-          message: log.message,
-        })),
+            timestamp:
+              log.timestamp instanceof Date
+                ? log.timestamp.toISOString()
+                : String(log.timestamp ?? ""),
+            level: log.level,
+            message: log.message,
+          }),
+        ),
         createdAt:
           latestDeployment.createdAt instanceof Date
             ? latestDeployment.createdAt.toISOString()
@@ -94,6 +98,24 @@ export default async function ProjectPage({
           project.createdAt instanceof Date
             ? project.createdAt.toISOString()
             : undefined,
+      }}
+      initialSettings={{
+        name: project.name,
+        slug: project.slug,
+        rootDirectory: settings.rootDirectory,
+        frameworkPreset: settings.frameworkPreset,
+        buildCommand: settings.buildCommand,
+        installCommand: settings.installCommand,
+        outputDirectory: settings.outputDirectory,
+        envVars: settings.envVars.map((e) => ({
+          key: e.key,
+          value: e.value,
+        })),
+        updatedAt:
+          project.updatedAt instanceof Date
+            ? project.updatedAt.toISOString()
+            : null,
+        baseDomain: process.env.RUNWAY_BASE_DOMAIN ?? "twospoon.xyz",
       }}
       initialDeploymentId={initialDeploymentId}
       latestDeploymentStatus={latestDeployment?.status ?? null}

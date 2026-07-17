@@ -18,17 +18,21 @@ import {
 import { DashboardSidebar } from "@/components/dashboard/dashboard-sidebar";
 import {
   BuildLogsPanel,
-  CopyableUrl,
   MetaLabel,
   RuntimeLogsPanel,
   SourceRow,
   StatusPill,
+  VisitUrl,
   type DeploymentSnapshot,
 } from "@/components/dashboard/project-panels";
+import {
+  SettingsPanel,
+  type ProjectSettingsData,
+} from "@/components/dashboard/settings-panel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-type TabId = "deployment" | "logs" | "source";
+type TabId = "deployment" | "logs" | "source" | "settings";
 
 type ProjectDetailProps = {
   project: {
@@ -42,6 +46,7 @@ type ProjectDetailProps = {
     containerPort?: number | null;
     createdAt?: string;
   };
+  initialSettings: ProjectSettingsData;
   initialDeploymentId: string | null;
   latestDeploymentStatus: "queued" | "running" | "success" | "failed" | null;
   initialLiveUrl?: string | null;
@@ -50,6 +55,7 @@ type ProjectDetailProps = {
 
 export function ProjectDetailView({
   project,
+  initialSettings,
   initialDeploymentId,
   latestDeploymentStatus,
   initialLiveUrl = null,
@@ -165,6 +171,7 @@ export function ProjectDetailView({
     { id: "deployment", label: "Deployment" },
     { id: "logs", label: "Logs" },
     { id: "source", label: "Source" },
+    { id: "settings", label: "Settings" },
   ];
 
   return (
@@ -203,7 +210,7 @@ export function ProjectDetailView({
                 ) : (
                   <Play className="h-3.5 w-3.5" />
                 )}
-                Deploy
+                Redeploy
               </Button>
               <Button
                 variant="outline"
@@ -334,7 +341,7 @@ export function ProjectDetailView({
                         <div className="mt-2 space-y-2">
                           {liveUrl ? (
                             <>
-                              <CopyableUrl url={liveUrl} />
+                              <VisitUrl url={liveUrl} />
                               <a
                                 href={liveUrl}
                                 target="_blank"
@@ -429,7 +436,7 @@ export function ProjectDetailView({
                     ) : (
                       <Play className="h-4 w-4" />
                     )}
-                    Deploy now
+                    Redeploy now
                   </Button>
                 </div>
               ) : (
@@ -551,6 +558,14 @@ export function ProjectDetailView({
                 <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </div>
+          ) : null}
+
+          {tab === "settings" ? (
+            <SettingsPanel
+              projectId={project._id}
+              initialSettings={initialSettings}
+              onRedeployRequest={() => void startDeployment()}
+            />
           ) : null}
         </div>
       </main>

@@ -1,4 +1,12 @@
-import { Schema, model, models, type InferSchemaType } from "mongoose";
+import mongoose, { Schema, type InferSchemaType } from "mongoose";
+
+const envVarSchema = new Schema(
+  {
+    key: { type: String, required: true },
+    value: { type: String, default: "" },
+  },
+  { _id: false },
+);
 
 const projectSchema = new Schema(
   {
@@ -32,6 +40,31 @@ const projectSchema = new Schema(
       type: String,
       default: "main",
     },
+    /** Repo-relative app path, e.g. "./" or "apps/web" */
+    rootDirectory: {
+      type: String,
+      default: "./",
+    },
+    frameworkPreset: {
+      type: String,
+      default: "Auto",
+    },
+    buildCommand: {
+      type: String,
+      default: "",
+    },
+    installCommand: {
+      type: String,
+      default: "",
+    },
+    outputDirectory: {
+      type: String,
+      default: "",
+    },
+    envVars: {
+      type: [envVarSchema],
+      default: [],
+    },
     liveUrl: String,
     containerPort: Number,
     containerName: String,
@@ -55,5 +88,10 @@ export type ProjectDocument = InferSchemaType<typeof projectSchema> & {
   updatedAt: Date;
 };
 
-export const Project =
-  models.Project ?? model("Project", projectSchema, "projects");
+// Next.js HMR can keep a stale Project model without newer fields like envVars.
+// Always recompile against the latest schema so $set.envVars is not stripped.
+if (mongoose.models.Project) {
+  delete mongoose.models.Project;
+}
+
+export const Project = mongoose.model("Project", projectSchema, "projects");

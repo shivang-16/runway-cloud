@@ -25,7 +25,19 @@ export async function POST(request: Request) {
   }
 
   const body = await request.json();
-  const { name, githubRepoId, repoFullName, repoUrl, defaultBranch } = body;
+  const {
+    name,
+    githubRepoId,
+    repoFullName,
+    repoUrl,
+    defaultBranch,
+    rootDirectory,
+    frameworkPreset,
+    buildCommand,
+    installCommand,
+    outputDirectory,
+    envVars,
+  } = body;
 
   if (!name || !githubRepoId || !repoFullName || !repoUrl) {
     return NextResponse.json(
@@ -34,14 +46,26 @@ export async function POST(request: Request) {
     );
   }
 
-  const project = await createProject({
-    clerkId: userId,
-    name,
-    githubRepoId: Number(githubRepoId),
-    repoFullName,
-    repoUrl,
-    defaultBranch: defaultBranch ?? "main",
-  });
+  try {
+    const project = await createProject({
+      clerkId: userId,
+      name,
+      githubRepoId: Number(githubRepoId),
+      repoFullName,
+      repoUrl,
+      defaultBranch: defaultBranch ?? "main",
+      rootDirectory,
+      frameworkPreset,
+      buildCommand,
+      installCommand,
+      outputDirectory,
+      envVars,
+    });
 
-  return NextResponse.json({ project }, { status: 201 });
+    return NextResponse.json({ project }, { status: 201 });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Failed to create project";
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
 }

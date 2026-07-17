@@ -105,9 +105,12 @@ uses_pnpm = has("pnpm-lock.yaml", "pnpm-workspace.yaml")
 uses_yarn = has("yarn.lock") and not uses_pnpm
 is_mono = has("pnpm-workspace.yaml", "turbo.json", "nx.json", "lerna.json")
 
-# Detect primary monorepo app
+# Detect primary monorepo app (prefer explicit Runway hint from root directory)
 app_filter = ""
-if is_mono:
+if os.path.exists(".runway-package-filter"):
+    with open(".runway-package-filter") as f:
+        app_filter = f.read().strip()
+if is_mono and not app_filter:
     for candidate in ("web", "app", "frontend", "client", "main"):
         if os.path.isdir(f"apps/{candidate}") or os.path.isdir(f"packages/{candidate}"):
             app_filter = candidate
@@ -118,7 +121,15 @@ if is_mono:
             app_filter = kids[0]
     if not app_filter:
         app_filter = "web"
+if is_mono:
     print(f"Monorepo detected — deploying package: {app_filter}")
+
+# Alpine has no Python; packages like youtube-dl-exec fail postinstall without this.
+# Also install python3 for deps that actually need it at runtime/build.
+node_base = """FROM node:20-alpine
+RUN apk add --no-cache libc6-compat git python3
+ENV YOUTUBE_DL_SKIP_PYTHON_CHECK=1
+WORKDIR /app"""
 
 if uses_pnpm:
     install = "RUN npm install -g pnpm && (pnpm install --frozen-lockfile || pnpm install)"
@@ -127,8 +138,14 @@ elif uses_yarn:
 else:
     install = "RUN npm ci || npm install"
 
-# Monorepo path
+# Monorepo path — install only the target package graph when possible
 if is_mono and uses_pnpm:
+    install = (
+        "RUN npm install -g pnpm && "
+        f"(pnpm install --frozen-lockfile --filter={app_filter}... || "
+        f"pnpm install --filter={app_filter}... || "
+        "pnpm install --frozen-lockfile || pnpm install)"
+    )
     if has("turbo.json"):
         build = f"RUN pnpm exec turbo run build --filter={app_filter}"
     else:
@@ -136,9 +153,7 @@ if is_mono and uses_pnpm:
     # Prefer start on filter; fall back to serve dist inside that package
     cmd = f'CMD ["pnpm", "--filter={app_filter}", "start"]'
     write(f"""
-FROM node:20-alpine
-RUN apk add --no-cache libc6-compat git
-WORKDIR /app
+{node_base}
 COPY . .
 {install}
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -162,9 +177,7 @@ if is_next:
     else:
         start = 'CMD ["npm", "start"]' if has_start else 'CMD ["npx", "next", "start", "-H", "0.0.0.0", "-p", "3000"]'
     write(f"""
-FROM node:20-alpine
-RUN apk add --no-cache libc6-compat git
-WORKDIR /app
+{node_base}
 COPY package.json package-lock.json* pnpm-lock.yaml* yarn.lock* ./
 {install}
 COPY . .
@@ -187,9 +200,7 @@ if is_vite or (has_build and not has_start) or has("index.html"):
         build = "RUN npm run build" if has_build else "RUN npx vite build"
     # Prefer dist (vite), then build (CRA)
     write(f"""
-FROM node:20-alpine
-RUN apk add --no-cache libc6-compat git
-WORKDIR /app
+{node_base}
 COPY package.json package-lock.json* pnpm-lock.yaml* yarn.lock* ./
 {install}
 COPY . .
@@ -214,9 +225,7 @@ if has_start:
         build = "RUN npm run build" if has_build else "RUN true"
         start = 'CMD ["npm", "start"]'
     write(f"""
-FROM node:20-alpine
-RUN apk add --no-cache libc6-compat git
-WORKDIR /app
+{node_base}
 COPY package.json package-lock.json* pnpm-lock.yaml* yarn.lock* ./
 {install}
 COPY . .
@@ -231,9 +240,7 @@ EXPOSE 3000
 # Last resort: preview or node index
 if has_preview:
     write(f"""
-FROM node:20-alpine
-RUN apk add --no-cache libc6-compat git
-WORKDIR /app
+{node_base}
 COPY package.json package-lock.json* pnpm-lock.yaml* yarn.lock* ./
 {install}
 COPY . .
@@ -245,9 +252,7 @@ CMD ["serve", "-s", "dist", "-l", "3000"]
     raise SystemExit(0)
 
 write(f"""
-FROM node:20-alpine
-RUN apk add --no-cache libc6-compat git
-WORKDIR /app
+{node_base}
 COPY package.json package-lock.json* pnpm-lock.yaml* yarn.lock* ./
 {install}
 COPY . .

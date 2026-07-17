@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
-  Copy,
   ExternalLink,
   GitBranch,
   Loader2,
@@ -401,26 +400,23 @@ function formatDuration(start?: string, end?: string) {
   return `${m}m ${r}s`;
 }
 
-export function CopyableUrl({ url }: { url: string }) {
-  const [copied, setCopied] = useState(false);
+export function VisitUrl({ url }: { url: string }) {
   return (
-    <button
-      type="button"
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
       className="group flex max-w-full items-center gap-2 rounded-md border border-[#2a2a2a] bg-black px-2.5 py-1.5 text-left text-sm text-[#52a8ff] hover:border-[#3a3a3a]"
-      onClick={async () => {
-        await navigator.clipboard.writeText(url);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1200);
-      }}
     >
       <span className="truncate">{url.replace(/^https?:\/\//, "")}</span>
-      {copied ? (
-        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-      ) : (
-        <Copy className="h-3.5 w-3.5 shrink-0 text-[#555] group-hover:text-[#888]" />
-      )}
-    </button>
+      <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#555] group-hover:text-[#888]" />
+    </a>
   );
+}
+
+/** @deprecated use VisitUrl */
+export function CopyableUrl({ url }: { url: string }) {
+  return <VisitUrl url={url} />;
 }
 
 export function StatusPill({
