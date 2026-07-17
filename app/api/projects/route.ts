@@ -1,0 +1,47 @@
+import { auth } from "@clerk/nextjs/server";
+import { NextResponse } from "next/server";
+import {
+  createProject,
+  getProjectsForUser,
+} from "@/lib/projects/server";
+
+export async function GET() {
+  const { userId } = await auth();
+
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const projects = await getProjectsForUser(userId);
+
+  return NextResponse.json({ projects });
+}
+
+export async function POST(request: Request) {
+  const { userId } = await auth();
+
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const body = await request.json();
+  const { name, githubRepoId, repoFullName, repoUrl, defaultBranch } = body;
+
+  if (!name || !githubRepoId || !repoFullName || !repoUrl) {
+    return NextResponse.json(
+      { error: "Missing required project fields" },
+      { status: 400 },
+    );
+  }
+
+  const project = await createProject({
+    clerkId: userId,
+    name,
+    githubRepoId: Number(githubRepoId),
+    repoFullName,
+    repoUrl,
+    defaultBranch: defaultBranch ?? "main",
+  });
+
+  return NextResponse.json({ project }, { status: 201 });
+}

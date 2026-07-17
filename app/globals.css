@@ -1,26 +1,104 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: #0b0c10;
+  --color-foreground: #f0f0f0;
+  --color-muted: #9ca3af;
+  --color-card: #13151a;
+  --color-border: rgba(255, 255, 255, 0.1);
+  --color-accent: #7c3aed;
+  --color-accent-hover: #8b5cf6;
+  --font-sans: var(--font-inter);
+  --font-serif: var(--font-playfair);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+* {
+  box-sizing: border-box;
+}
+
+html[data-scroll-behavior="smooth"] {
+  scroll-behavior: smooth;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--font-sans), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-serif {
+  font-family: var(--font-serif), Georgia, serif;
+}
+
+.landing-grid {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.hero-sky {
+  background:
+    radial-gradient(ellipse 80% 60% at 50% 0%, rgba(124, 58, 237, 0.35), transparent 70%),
+    radial-gradient(ellipse 60% 40% at 80% 20%, rgba(236, 72, 153, 0.2), transparent 60%),
+    radial-gradient(ellipse 50% 30% at 20% 30%, rgba(59, 130, 246, 0.15), transparent 50%),
+    linear-gradient(180deg, #1a1033 0%, #0f1117 40%, #0b0c10 100%);
+}
+
+.glass-panel {
+  background: rgba(19, 21, 26, 0.75);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.rail-glow {
+  box-shadow: 0 0 20px rgba(124, 58, 237, 0.6);
+}
+
+/* Clerk auth: ensure readable text on dark cards (Tailwind can override Clerk vars) */
+.cl-rootBox,
+.cl-card,
+.cl-cardBox,
+.cl-main {
+  color: #f0f0f0;
+}
+
+.cl-headerTitle,
+.cl-headerSubtitle,
+.cl-formFieldLabel,
+.cl-formFieldLabelRow,
+.cl-socialButtonsBlockButtonText,
+.cl-footerActionText,
+.cl-dividerText {
+  color: inherit;
+}
+
+.cl-headerTitle {
+  color: #ffffff !important;
+}
+
+.cl-headerSubtitle,
+.cl-formFieldLabel,
+.cl-footerActionText,
+.cl-dividerText {
+  color: #a1a1aa !important;
+}
+
+.cl-socialButtonsBlockButtonText {
+  color: #f0f0f0 !important;
+}
+
+.cl-footerActionLink {
+  color: #a78bfa !important;
+}
+
+.cl-formFieldInput {
+  color: #171717 !important;
+  background-color: #ffffff !important;
+}
+
+.cl-formFieldInput::placeholder {
+  color: #71717a !important;
 }
