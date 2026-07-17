@@ -66,7 +66,13 @@ const projectSchema = new Schema(
       default: [],
     },
     liveUrl: String,
+    /** Host port published on the shared VM (3001, 3002, …) */
     containerPort: Number,
+    /**
+     * Port the app listens on *inside* the container.
+     * null/undefined = auto (EXPOSE → PORT env → 3000).
+     */
+    appPort: Number,
     containerName: String,
     runtimeCloudId: String,
     uthoCloudId: String,

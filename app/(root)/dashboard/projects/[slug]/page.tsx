@@ -107,6 +107,7 @@ export default async function ProjectPage({
         buildCommand: settings.buildCommand,
         installCommand: settings.installCommand,
         outputDirectory: settings.outputDirectory,
+        appPort: settings.appPort ?? null,
         envVars: settings.envVars.map((e) => ({
           key: e.key,
           value: e.value,

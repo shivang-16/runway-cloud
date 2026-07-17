@@ -36,6 +36,8 @@ export type UpdateProjectSettingsInput = {
   buildCommand?: string;
   installCommand?: string;
   outputDirectory?: string;
+  /** Port the app listens on inside the container; null clears to auto */
+  appPort?: number | null;
   envVars?: ProjectEnvVar[];
 };
 
@@ -97,6 +99,7 @@ export function serializeProjectSettings(
     outputDirectory?: string | null;
     containerName?: string | null;
     containerPort?: number | null;
+    appPort?: number | null;
     liveUrl?: string | null;
     envVars?: Array<{ key: string; value?: string }> | null;
   },
@@ -134,6 +137,7 @@ export function serializeProjectSettings(
     outputDirectory: project.outputDirectory ?? "",
     containerName: project.containerName ?? null,
     containerPort: project.containerPort ?? null,
+    appPort: project.appPort ?? null,
     liveUrl: project.liveUrl ?? null,
     envVars: options?.revealEnv
       ? decryptEnvVars(rawEnv)
@@ -232,6 +236,17 @@ export async function updateProjectSettings(
   }
   if (input.outputDirectory !== undefined) {
     $set.outputDirectory = input.outputDirectory;
+  }
+  if (input.appPort !== undefined) {
+    if (input.appPort === null) {
+      $set.appPort = null;
+    } else {
+      const port = Number(input.appPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error("Application port must be an integer between 1 and 65535");
+      }
+      $set.appPort = port;
+    }
   }
   if (input.envVars !== undefined) {
     const incoming = Array.isArray(input.envVars) ? input.envVars : [];

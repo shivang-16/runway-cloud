@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 
 const navItems = [
   { label: "Projects", href: "/dashboard", icon: FolderKanban },
-  { label: "Usage", href: "/dashboard#usage", icon: Activity },
+  { label: "Usage", href: "/dashboard/usage", icon: Activity },
 ];
 
 export function DashboardSidebar() {
@@ -39,10 +39,11 @@ export function DashboardSidebar() {
 
       <nav className="flex-1 space-y-0.5 px-2 py-2">
         {navItems.map((item) => {
-          const isProjects = item.label === "Projects";
+          const isProjects = item.href === "/dashboard";
           const active = isProjects
-            ? pathname.startsWith("/dashboard")
-            : pathname === item.href;
+            ? pathname === "/dashboard" ||
+              pathname.startsWith("/dashboard/projects")
+            : pathname === item.href || pathname.startsWith(`${item.href}/`);
 
           return (
             <Link

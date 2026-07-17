@@ -1,4 +1,5 @@
 import { getGitHubAccessToken } from "@/lib/github/server";
+import { parseExposePorts } from "@/lib/runtime/app-port";
 import type { RepoAnalysis } from "@/lib/utho/types";
 
 type GitHubContentItem = {
@@ -157,6 +158,9 @@ export async function analyzeRepository(input: {
     : null;
 
   const { language, framework } = detectFromFiles(rootFiles, fileContents);
+  const exposed = parseExposePorts(dockerfilePreview);
+  const detectedAppPort =
+    exposed.length > 0 ? exposed[exposed.length - 1]! : null;
 
   return {
     language,
@@ -165,5 +169,6 @@ export async function analyzeRepository(input: {
     hasDockerCompose,
     rootFiles,
     dockerfilePreview,
+    detectedAppPort,
   };
 }

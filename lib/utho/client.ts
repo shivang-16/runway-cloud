@@ -467,6 +467,76 @@ export async function getUthoCloud(cloudId: string): Promise<UthoCloudDetail> {
   };
 }
 
+export type UthoMonitoringSeries = {
+  metric: string;
+  latestValue: number | null;
+  datapoints: Array<{ timestamp: string; value: number }>;
+  raw: unknown;
+};
+
+/**
+ * Utho OpenAPI: GET /monitoring/{resource_type}/{resource_id}?metric=&from=&to=
+ * Many accounts currently return an empty body — callers should fall back.
+ */
+export async function getUthoMonitoringMetric(params: {
+  resourceType: "cloud" | "loadbalancer" | "kubernetes" | "database";
+  resourceId: string;
+  metric: string;
+  from?: string;
+  to?: string;
+}): Promise<UthoMonitoringSeries | null> {
+  const search = new URLSearchParams();
+  search.set("metric", params.metric);
+  if (params.from) search.set("from", params.from);
+  if (params.to) search.set("to", params.to);
+
+  const path = `/monitoring/${params.resourceType}/${params.resourceId}?${search.toString()}`;
+
+  try {
+    const result = await uthoRequest<unknown>(path);
+    if (result == null || result === "" || result === "\n") return null;
+
+    const record = asRecord(result);
+    if (!record) return null;
+
+    const datapointsRaw = Array.isArray(record.datapoints)
+      ? record.datapoints
+      : Array.isArray(record.data)
+        ? record.data
+        : [];
+
+    const datapoints = datapointsRaw.flatMap((item) => {
+      const row = asRecord(item);
+      if (!row) return [];
+      const value = Number(row.value ?? row.y ?? row.avg);
+      const timestamp = String(
+        row.timestamp ?? row.time ?? row.x ?? row.date ?? "",
+      );
+      if (!Number.isFinite(value)) return [];
+      return [{ timestamp, value }];
+    });
+
+    const latestValue =
+      datapoints.length > 0
+        ? datapoints[datapoints.length - 1]!.value
+        : Number.isFinite(Number(record.value))
+          ? Number(record.value)
+          : null;
+
+    if (latestValue == null && datapoints.length === 0) return null;
+
+    return {
+      metric: String(record.metric ?? params.metric),
+      latestValue,
+      datapoints,
+      raw: result,
+    };
+  } catch {
+    return null;
+  }
+}
+
+
 export async function listUthoImages() {
   return uthoRequest<unknown>("/cloud/images");
 }

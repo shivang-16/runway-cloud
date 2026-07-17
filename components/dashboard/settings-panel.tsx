@@ -29,6 +29,8 @@ export type ProjectSettingsData = {
   buildCommand: string;
   installCommand: string;
   outputDirectory: string;
+  /** null = auto-detect from Dockerfile EXPOSE / PORT env */
+  appPort: number | null;
   envVars: Array<{ key: string; value: string }>;
   updatedAt?: string | null;
   baseDomain?: string | null;
@@ -110,6 +112,9 @@ export function SettingsPanel({
   const [outputDirectory, setOutputDirectory] = useState(
     initialSettings.outputDirectory,
   );
+  const [appPort, setAppPort] = useState(
+    initialSettings.appPort != null ? String(initialSettings.appPort) : "",
+  );
   const [overrideBuild, setOverrideBuild] = useState(
     Boolean(initialSettings.buildCommand),
   );
@@ -134,6 +139,9 @@ export function SettingsPanel({
     setBuildCommand(initialSettings.buildCommand);
     setInstallCommand(initialSettings.installCommand);
     setOutputDirectory(initialSettings.outputDirectory);
+    setAppPort(
+      initialSettings.appPort != null ? String(initialSettings.appPort) : "",
+    );
     setOverrideBuild(Boolean(initialSettings.buildCommand));
     setOverrideInstall(Boolean(initialSettings.installCommand));
     setOverrideOutput(Boolean(initialSettings.outputDirectory));
@@ -304,6 +312,16 @@ export function SettingsPanel({
     setError(null);
     setSuccess(null);
     try {
+      const trimmedPort = appPort.trim();
+      let parsedAppPort: number | null = null;
+      if (trimmedPort !== "") {
+        const n = Number(trimmedPort);
+        if (!Number.isInteger(n) || n < 1 || n > 65535) {
+          throw new Error("Application port must be 1–65535 (or leave blank for auto)");
+        }
+        parsedAppPort = n;
+      }
+
       const res = await fetch(`/api/projects/${projectId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -313,6 +331,7 @@ export function SettingsPanel({
           buildCommand: overrideBuild ? buildCommand : "",
           installCommand: overrideInstall ? installCommand : "",
           outputDirectory: overrideOutput ? outputDirectory : "",
+          appPort: parsedAppPort,
         }),
       });
       const data = await res.json();
@@ -728,6 +747,23 @@ export function SettingsPanel({
                   ))}
                 </div>
               ) : null}
+            </div>
+
+            <div>
+              <label className="text-xs text-[#888]">Application port</label>
+              <input
+                value={appPort}
+                onChange={(e) => setAppPort(e.target.value.replace(/[^\d]/g, ""))}
+                placeholder="Auto (EXPOSE / PORT / 3000)"
+                inputMode="numeric"
+                className="mt-1.5 h-10 w-full rounded-lg border border-[#2a2a2a] bg-black px-3 text-sm text-white outline-none focus:border-[#444]"
+              />
+              <p className="mt-1.5 text-[11px] leading-relaxed text-[#666]">
+                Port your process listens on inside the container. Leave blank to
+                auto-detect from Dockerfile{" "}
+                <code className="text-[#888]">EXPOSE</code>, then{" "}
+                <code className="text-[#888]">PORT</code> env, then 3000.
+              </p>
             </div>
 
             <OverrideField

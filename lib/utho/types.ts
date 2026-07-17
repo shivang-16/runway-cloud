@@ -5,6 +5,8 @@ export type RepoAnalysis = {
   hasDockerCompose: boolean;
   rootFiles: string[];
   dockerfilePreview: string | null;
+  /** Last EXPOSE port from Dockerfile, if any */
+  detectedAppPort: number | null;
 };
 
 export type UthoPlan = {

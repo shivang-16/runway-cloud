@@ -2,6 +2,7 @@ import { connectDB } from "@/lib/db";
 import { decryptEnvVars } from "@/lib/crypto/env-secrets";
 import { analyzeRepository } from "@/lib/deploy/analyzer";
 import { getGitHubAccessToken } from "@/lib/github/server";
+import { resolveAppPort } from "@/lib/runtime/app-port";
 import { deployProjectToRuntimeHost } from "@/lib/runtime/deploy";
 import { hasRuntimeHostConfig, getRuntimeHostConfig } from "@/lib/runtime/config";
 import { resolveProjectPort } from "@/lib/runtime/ports";
@@ -156,9 +157,24 @@ export async function runDeploymentPipeline(deploymentId: string) {
       project.containerPort,
     );
 
+    const { port: appPort, source: appPortSource } = resolveAppPort({
+      appPort: project.appPort,
+      dockerfilePreview: analysis.dockerfilePreview,
+      envVars: decryptedEnv,
+    });
+
+    const sourceLabel =
+      appPortSource === "settings"
+        ? "project settings"
+        : appPortSource === "expose"
+          ? "Dockerfile EXPOSE"
+          : appPortSource === "env"
+            ? "PORT env var"
+            : "default";
+
     await appendDeploymentLog(
       deploymentId,
-      `Deploying to shared runtime host ${runtime.hostIp} (${runtime.region}) on port ${port}`,
+      `Deploying to shared runtime host ${runtime.hostIp} (${runtime.region}) — host :${port} → app :${appPort} (${sourceLabel})`,
     );
 
     const result = await deployProjectToRuntimeHost({
@@ -167,6 +183,8 @@ export async function runDeploymentPipeline(deploymentId: string) {
       branch: project.defaultBranch,
       githubToken,
       port,
+      appPort,
+      appPortSource,
       deploymentId: String(deployment._id),
       hasDockerfile: analysis.hasDockerfile,
       rootFiles: analysis.rootFiles,

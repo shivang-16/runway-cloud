@@ -48,6 +48,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       buildCommand: body.buildCommand,
       installCommand: body.installCommand,
       outputDirectory: body.outputDirectory,
+      appPort: body.appPort,
       envVars: body.envVars,
     });
 
@@ -57,7 +58,8 @@ export async function PATCH(request: Request, context: RouteContext) {
       body.frameworkPreset !== undefined ||
       body.buildCommand !== undefined ||
       body.installCommand !== undefined ||
-      body.outputDirectory !== undefined;
+      body.outputDirectory !== undefined ||
+      body.appPort !== undefined;
 
     return NextResponse.json({
       project: serializeProjectSettings(project, { revealEnv: false }),

@@ -1,5 +1,14 @@
 import { getRuntimeHostConfig, hasRuntimeHostConfig } from "@/lib/runtime/config";
-import { getUthoCloud, listUthoCloudInstances } from "@/lib/utho/client";
+import {
+  getPerformanceCharts,
+  sampleHostMetrics,
+  type PerformanceCharts,
+} from "@/lib/runtime/host-metrics";
+import {
+  getUthoCloud,
+  getUthoMonitoringMetric,
+  listUthoCloudInstances,
+} from "@/lib/utho/client";
 
 export type RuntimeUsageMetric = {
   id: string;
@@ -8,6 +17,8 @@ export type RuntimeUsageMetric = {
   totalLabel: string;
   /** 0–100 */
   percent: number;
+  /** Where the *used* value came from */
+  source: "live" | "utho" | "estimated";
 };
 
 export type RuntimeUsageSummary = {
@@ -21,6 +32,8 @@ export type RuntimeUsageSummary = {
   monthlyEstimate: number | null;
   metrics: RuntimeUsageMetric[];
   projectCount: number;
+  dataSource: "live" | "utho" | "mixed" | "estimated";
+  charts: PerformanceCharts;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -39,8 +52,49 @@ function pct(used: number, total: number) {
   return Math.min(100, Math.round((used / total) * 100));
 }
 
+function formatRam(mb: number) {
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
+
+async function fetchUthoLivePercents(cloudId: string): Promise<{
+  cpuPercent: number | null;
+  memoryPercent: number | null;
+}> {
+  const to = new Date();
+  const from = new Date(to.getTime() - 60 * 60 * 1000);
+
+  const [cpu, memory, ram] = await Promise.all([
+    getUthoMonitoringMetric({
+      resourceType: "cloud",
+      resourceId: cloudId,
+      metric: "cpu",
+      from: from.toISOString(),
+      to: to.toISOString(),
+    }),
+    getUthoMonitoringMetric({
+      resourceType: "cloud",
+      resourceId: cloudId,
+      metric: "memory",
+      from: from.toISOString(),
+      to: to.toISOString(),
+    }),
+    getUthoMonitoringMetric({
+      resourceType: "cloud",
+      resourceId: cloudId,
+      metric: "ram",
+      from: from.toISOString(),
+      to: to.toISOString(),
+    }),
+  ]);
+
+  return {
+    cpuPercent: cpu?.latestValue ?? null,
+    memoryPercent: memory?.latestValue ?? ram?.latestValue ?? null,
+  };
+}
+
 /**
- * Build usage summary from the shared Utho runtime VM + project count.
+ * Build usage summary from Utho plan/billing + live host metrics/charts.
  */
 export async function getRuntimeUsageSummary(
   projectCount: number,
@@ -87,45 +141,84 @@ export async function getRuntimeUsageSummary(
 
   if (!instance) return null;
 
+  const cloudId = String(instance.cloudid ?? config.cloudId);
   const cpu = num(instance.cpu, 1);
   const ramMb = num(instance.ram, 2048);
   const diskGb = num(instance.disksize, 20);
-  const diskUsed = num(instance.disk_used, 0);
   const bandwidthTotal = num(instance.bandwidth, 1000);
   const bandwidthUsed = num(instance.bandwidth_used, 0);
   const hourlyCost = num(instance.hourlycost, NaN);
   const status = String(instance.status ?? "Unknown");
   const powerStatus = String(instance.powerstatus ?? status);
 
-  // Approximate RAM/CPU utilization from project load (Utho doesn't expose live %)
-  const ramUsedEstimate = Math.min(ramMb, Math.max(256, projectCount * 384));
-  const cpuUsedEstimate = Math.min(cpu, projectCount > 0 ? 0.35 * projectCount : 0.05);
+  const [uthoLive, hostLive] = await Promise.all([
+    fetchUthoLivePercents(cloudId),
+    sampleHostMetrics(),
+  ]);
+
+  let cpuUsed = 0;
+  let cpuSource: RuntimeUsageMetric["source"] = "estimated";
+  let memUsedMb = 0;
+  let memSource: RuntimeUsageMetric["source"] = "estimated";
+  let diskUsedGb = 0;
+  let diskSource: RuntimeUsageMetric["source"] = "estimated";
+
+  if (hostLive) {
+    cpuUsed = Math.min(cpu, (hostLive.cpuPercent / 100) * cpu);
+    cpuSource = "live";
+    memUsedMb = hostLive.memUsedMb;
+    memSource = "live";
+    diskUsedGb = Math.round(hostLive.diskUsedGb * 10) / 10;
+    diskSource = "live";
+  } else if (uthoLive.cpuPercent != null || uthoLive.memoryPercent != null) {
+    if (uthoLive.cpuPercent != null) {
+      cpuUsed = (Math.min(100, Math.max(0, uthoLive.cpuPercent)) / 100) * cpu;
+      cpuSource = "utho";
+    }
+    if (uthoLive.memoryPercent != null) {
+      memUsedMb =
+        (Math.min(100, Math.max(0, uthoLive.memoryPercent)) / 100) * ramMb;
+      memSource = "utho";
+    }
+  }
+
+  if (cpuSource === "estimated") {
+    cpuUsed = Math.min(cpu, projectCount > 0 ? 0.35 * projectCount : 0.05);
+  }
+  if (memSource === "estimated") {
+    memUsedMb = Math.min(ramMb, Math.max(256, projectCount * 384));
+  }
+  if (diskSource === "estimated") {
+    const reported = num(instance.disk_used, 0);
+    diskUsedGb =
+      reported > 0 ? reported : Math.min(diskGb, 2 + projectCount);
+    diskSource = reported > 0 ? "utho" : "estimated";
+  }
 
   const metrics: RuntimeUsageMetric[] = [
     {
       id: "cpu",
       label: "vCPU",
-      usedLabel: `${cpuUsedEstimate.toFixed(2)} vCPU`,
+      usedLabel: `${cpuUsed.toFixed(2)} vCPU`,
       totalLabel: `${cpu} vCPU`,
-      percent: pct(cpuUsedEstimate, cpu),
+      percent: pct(cpuUsed, cpu),
+      source: cpuSource,
     },
     {
       id: "ram",
       label: "Memory",
-      usedLabel:
-        ramUsedEstimate >= 1024
-          ? `${(ramUsedEstimate / 1024).toFixed(1)} GB`
-          : `${Math.round(ramUsedEstimate)} MB`,
-      totalLabel:
-        ramMb >= 1024 ? `${(ramMb / 1024).toFixed(0)} GB` : `${ramMb} MB`,
-      percent: pct(ramUsedEstimate, ramMb),
+      usedLabel: formatRam(memUsedMb),
+      totalLabel: formatRam(ramMb),
+      percent: pct(memUsedMb, ramMb),
+      source: memSource,
     },
     {
       id: "disk",
       label: "Disk",
-      usedLabel: `${diskUsed || Math.min(diskGb, 2 + projectCount)} GB`,
+      usedLabel: `${diskUsedGb} GB`,
       totalLabel: `${diskGb} GB`,
-      percent: pct(diskUsed || Math.min(diskGb, 2 + projectCount), diskGb),
+      percent: pct(diskUsedGb, diskGb),
+      source: diskSource,
     },
     {
       id: "bandwidth",
@@ -133,6 +226,7 @@ export async function getRuntimeUsageSummary(
       usedLabel: `${bandwidthUsed} GB`,
       totalLabel: `${bandwidthTotal} GB`,
       percent: pct(bandwidthUsed, bandwidthTotal),
+      source: "utho",
     },
     {
       id: "projects",
@@ -140,8 +234,21 @@ export async function getRuntimeUsageSummary(
       usedLabel: String(projectCount),
       totalLabel: "∞",
       percent: Math.min(100, projectCount * 10),
+      source: "live",
     },
   ];
+
+  const sources = new Set(
+    metrics.filter((m) => m.id !== "projects").map((m) => m.source),
+  );
+  let dataSource: RuntimeUsageSummary["dataSource"] = "estimated";
+  if (sources.has("live") && !sources.has("estimated")) dataSource = "live";
+  else if (
+    sources.has("live") ||
+    (sources.has("utho") && sources.has("estimated"))
+  )
+    dataSource = "mixed";
+  else if (sources.has("utho") && !sources.has("estimated")) dataSource = "utho";
 
   return {
     hostIp: String(instance.ip ?? config.hostIp),
@@ -149,12 +256,14 @@ export async function getRuntimeUsageSummary(
     region: config.region,
     status,
     powerStatus,
-    cloudId: String(instance.cloudid ?? config.cloudId),
+    cloudId,
     hourlyCost: Number.isFinite(hourlyCost) ? hourlyCost : null,
     monthlyEstimate: Number.isFinite(hourlyCost)
       ? Math.round(hourlyCost * 24 * 30)
       : null,
     metrics,
     projectCount,
+    dataSource,
+    charts: getPerformanceCharts(),
   };
 }

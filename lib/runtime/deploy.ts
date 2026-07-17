@@ -14,7 +14,12 @@ export type RuntimeDeployParams = {
   repoFullName: string;
   branch: string;
   githubToken: string;
+  /** Host port published on the VM (nginx → this) */
   port: number;
+  /** Port the process listens on inside the container */
+  appPort: number;
+  /** How appPort was chosen (for logs / remote EXPOSE fallback) */
+  appPortSource?: "settings" | "expose" | "env" | "default";
   deploymentId: string;
   hasDockerfile: boolean;
   rootFiles: string[];
@@ -28,6 +33,7 @@ export type RuntimeDeployParams = {
 export type RuntimeDeployResult = {
   containerName: string;
   port: number;
+  appPort: number;
   hostIp: string;
   liveUrl: string;
   hostname: string | null;
@@ -244,8 +250,12 @@ APP_DIR=${shellEscape(appDir)}
 CONTAINER=${shellEscape(containerName)}
 IMAGE=${shellEscape(imageTag)}
 PORT=${params.port}
+APP_PORT=${params.appPort}
+APP_PORT_SOURCE=${shellEscape(params.appPortSource ?? "default")}
 BRANCH=${shellEscape(params.branch)}
 ROOT_DIR=${shellEscape(rootDirectory)}
+
+echo "Host port $PORT → container port $APP_PORT ($APP_PORT_SOURCE)"
 
 echo "Stopping old container if present..."
 docker stop "$CONTAINER" 2>/dev/null || true
@@ -283,10 +293,26 @@ ${buildDockerfileWriteBlock(params.hasDockerfile)}
 
 ${dockerfileEnvInject}
 
+# If control plane used the default, prefer Dockerfile EXPOSE on the host
+if [ "$APP_PORT_SOURCE" = "default" ] && [ -f Dockerfile ]; then
+  DETECTED=$(grep -E '^[[:space:]]*EXPOSE[[:space:]]+' Dockerfile | tail -n 1 | awk '{print $2}' | cut -d/ -f1 || true)
+  if [ -n "$DETECTED" ]; then
+    case "$DETECTED" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$DETECTED" -ge 1 ] && [ "$DETECTED" -le 65535 ] && [ "$DETECTED" != "$APP_PORT" ]; then
+          echo "Dockerfile EXPOSE $DETECTED — using as container port"
+          APP_PORT="$DETECTED"
+        fi
+        ;;
+    esac
+  fi
+fi
+
 echo "Building Docker image $IMAGE"
 docker build -t "$IMAGE" .
 
-echo "Starting container on port $PORT with env file"
+echo "Starting container on host port $PORT → container $APP_PORT"
 ENV_FILE_ARGS=""
 if [ -f "$APP_DIR/.env" ]; then
   ENV_FILE_ARGS="--env-file $APP_DIR/.env"
@@ -297,11 +323,11 @@ fi
 docker run -d \\
   --name "$CONTAINER" \\
   --restart unless-stopped \\
-  -p "$PORT:3000" \\
-  -e PORT=3000 \\
+  -p "$PORT:$APP_PORT" \\
   -e HOSTNAME=0.0.0.0 \\
   $ENV_FILE_ARGS \\
-  ${dockerEnvFlags ? `${dockerEnvFlags} \\\n  ` : ""}"$IMAGE"
+  ${dockerEnvFlags ? `${dockerEnvFlags} \\\n  ` : ""}-e PORT="$APP_PORT" \\
+  "$IMAGE"
 
 echo "Waiting for container to stay healthy..."
 for i in 1 2 3 4 5 6; do
@@ -386,6 +412,7 @@ export async function deployProjectToRuntimeHost(
   return {
     containerName,
     port: params.port,
+    appPort: params.appPort,
     hostIp: config.hostIp,
     liveUrl,
     hostname,
