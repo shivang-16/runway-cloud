@@ -34,10 +34,16 @@ export function buildAppProxyRouteScript(params: {
   slug: string;
   port: number;
   baseDomain: string;
+  /**
+   * Upstream port expression written into nginx config.
+   * Use "$PORT" when the deploy script may reassign the host port at runtime.
+   */
+  portRef?: string;
 }): { script: string; subdomain: string; hostname: string } {
   const subdomain = toAppSubdomain(params.slug);
   const hostname = `${subdomain}.${params.baseDomain}`;
   const confName = `runway-${subdomain}.conf`;
+  const upstreamPort = params.portRef ?? String(params.port);
 
   const script = `
 export DEBIAN_FRONTEND=noninteractive
@@ -82,7 +88,7 @@ server {
     client_max_body_size 50m;
 
     location / {
-        proxy_pass http://127.0.0.1:${params.port};
+        proxy_pass http://127.0.0.1:${upstreamPort};
         proxy_http_version 1.1;
         proxy_set_header Host \\$host;
         proxy_set_header X-Real-IP \\$remote_addr;
@@ -99,7 +105,7 @@ ln -sfn /etc/nginx/sites-available/${shellEscape(confName)} /etc/nginx/sites-ena
 
 nginx -t
 systemctl reload nginx || systemctl restart nginx
-echo "Proxy ready: http://${hostname} -> 127.0.0.1:${params.port}"
+echo "Proxy ready: http://${hostname} -> 127.0.0.1:${upstreamPort}"
 `.trim();
 
   return { script, subdomain, hostname };

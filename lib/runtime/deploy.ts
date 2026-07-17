@@ -237,6 +237,8 @@ echo "No environment variables configured for this project"
           slug: params.slug,
           port: params.port,
           baseDomain: params.baseDomain.trim(),
+          // Deploy may bump $PORT if the preferred host port is taken.
+          portRef: "$PORT",
         })
       : null;
 
@@ -312,6 +314,45 @@ fi
 echo "Building Docker image $IMAGE"
 docker build -t "$IMAGE" .
 
+# Prefer the control-plane port; if it's busy on the host, walk upward.
+runway_host_port_busy() {
+  local p="$1"
+  if docker ps --format '{{.Ports}}' 2>/dev/null | grep -Eq "(^|[\\s:])\${p}->|0\\.0\\.0\\.0:\${p}->|:::\${p}->|\\[::\\]:\${p}->"; then
+    return 0
+  fi
+  if command -v ss >/dev/null 2>&1; then
+    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]\${p}$"; then
+      return 0
+    fi
+  elif command -v netstat >/dev/null 2>&1; then
+    if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]\${p}$"; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+PREFERRED_PORT="$PORT"
+for offset in $(seq 0 40); do
+  CANDIDATE=$((PREFERRED_PORT + offset))
+  if [ "$CANDIDATE" -gt 65535 ]; then
+    echo "No free host port found near $PREFERRED_PORT"
+    exit 1
+  fi
+  if runway_host_port_busy "$CANDIDATE"; then
+    echo "Host port $CANDIDATE is already allocated — trying next..."
+    continue
+  fi
+  PORT="$CANDIDATE"
+  break
+done
+
+if [ "$PORT" != "$PREFERRED_PORT" ]; then
+  echo "Preferred host port $PREFERRED_PORT was busy — using $PORT instead"
+else
+  echo "Host port $PORT is free"
+fi
+
 echo "Starting container on host port $PORT → container $APP_PORT"
 ENV_FILE_ARGS=""
 if [ -f "$APP_DIR/.env" ]; then
@@ -320,14 +361,38 @@ elif [ -f .env ]; then
   ENV_FILE_ARGS="--env-file $(pwd)/.env"
 fi
 
-docker run -d \\
-  --name "$CONTAINER" \\
-  --restart unless-stopped \\
-  -p "$PORT:$APP_PORT" \\
-  -e HOSTNAME=0.0.0.0 \\
-  $ENV_FILE_ARGS \\
-  ${dockerEnvFlags ? `${dockerEnvFlags} \\\n  ` : ""}-e PORT="$APP_PORT" \\
-  "$IMAGE"
+# Race-safe: if bind still fails, bump port and retry (don't fail the deploy).
+STARTED=0
+for try in $(seq 1 25); do
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  RUN_OUT=$(docker run -d \\
+    --name "$CONTAINER" \\
+    --restart unless-stopped \\
+    -p "$PORT:$APP_PORT" \\
+    -e HOSTNAME=0.0.0.0 \\
+    $ENV_FILE_ARGS \\
+    ${dockerEnvFlags ? `${dockerEnvFlags} \\\n    ` : ""}-e PORT="$APP_PORT" \\
+    "$IMAGE" 2>&1) && {
+    echo "$RUN_OUT"
+    STARTED=1
+    break
+  }
+  echo "$RUN_OUT"
+  if echo "$RUN_OUT" | grep -qiE 'port is already allocated|address already in use|bind'; then
+    PORT=$((PORT + 1))
+    echo "Port bind raced — retrying with host port $PORT..."
+    continue
+  fi
+  echo "docker run failed (not a port conflict)"
+  exit 125
+done
+
+if [ "$STARTED" != "1" ]; then
+  echo "Failed to start container after trying alternate host ports"
+  exit 125
+fi
+
+echo "RUNWAY_ALLOCATED_PORT=$PORT"
 
 echo "Waiting for container to stay healthy..."
 for i in 1 2 3 4 5 6; do
@@ -387,9 +452,17 @@ export async function deployProjectToRuntimeHost(
     baseDomain: config.baseDomain,
   });
 
+  let allocatedPort = params.port;
+
   const code = await execSshScriptWithRetry(script, {
     env,
-    onLine: params.onLine,
+    onLine: async (line, stream) => {
+      const match = line.match(/^RUNWAY_ALLOCATED_PORT=(\d+)\s*$/);
+      if (match) {
+        allocatedPort = Number(match[1]);
+      }
+      await params.onLine(line, stream);
+    },
     attempts: 4,
     delayMs: 4000,
     // Only reconnect on SSH transport failures — don't rebuild after a real script error.
@@ -407,11 +480,11 @@ export async function deployProjectToRuntimeHost(
   const liveUrl =
     (config.baseDomain
       ? buildPublicAppUrl(params.slug, config.baseDomain)
-      : null) ?? `http://${config.hostIp}:${params.port}`;
+      : null) ?? `http://${config.hostIp}:${allocatedPort}`;
 
   return {
     containerName,
-    port: params.port,
+    port: allocatedPort,
     appPort: params.appPort,
     hostIp: config.hostIp,
     liveUrl,
