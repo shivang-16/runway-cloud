@@ -1,4 +1,5 @@
 import { ClerkProvider } from "@clerk/nextjs";
+import { ui } from "@clerk/ui";
 import { Inter, Playfair_Display } from "next/font/google";
 import type { Metadata } from "next";
 import { clerkAuthAppearance } from "@/lib/clerk-appearance";
@@ -33,7 +34,7 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <body className="min-h-screen antialiased" suppressHydrationWarning>
-        <ClerkProvider appearance={clerkAuthAppearance}>
+        <ClerkProvider ui={ui} appearance={clerkAuthAppearance}>
           {children}
         </ClerkProvider>
       </body>

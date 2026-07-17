@@ -8,6 +8,7 @@ import {
   TrainFront,
 } from "lucide-react";
 import { UserButton, useUser } from "@clerk/nextjs";
+import { clerkAuthAppearance, githubOAuthScopes } from "@/lib/clerk-appearance";
 import { cn } from "@/lib/utils";
 
 const navItems = [
@@ -65,14 +66,11 @@ export function DashboardSidebar() {
 
       <div className="flex items-center gap-2.5 border-t border-[#1f1f1f] px-3 py-3">
         <UserButton
-          appearance={{
-            elements: {
-              avatarBox: "h-7 w-7",
-            },
-          }}
+          appearance={clerkAuthAppearance}
           userProfileProps={{
+            appearance: clerkAuthAppearance,
             additionalOAuthScopes: {
-              github: ["repo", "read:user"],
+              github: [...githubOAuthScopes],
             },
           }}
         />
@@ -87,3 +85,4 @@ export function DashboardSidebar() {
     </aside>
   );
 }
+

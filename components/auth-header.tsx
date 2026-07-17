@@ -6,6 +6,7 @@ import {
 } from "@clerk/nextjs";
 import Link from "next/link";
 import { TrainFront } from "lucide-react";
+import { clerkAuthAppearance, githubOAuthScopes } from "@/lib/clerk-appearance";
 
 export function AuthHeader() {
   return (
@@ -36,9 +37,11 @@ export function AuthHeader() {
             Dashboard
           </Link>
           <UserButton
+            appearance={clerkAuthAppearance}
             userProfileProps={{
+              appearance: clerkAuthAppearance,
               additionalOAuthScopes: {
-                github: ["repo", "read:user"],
+                github: [...githubOAuthScopes],
               },
             }}
           />

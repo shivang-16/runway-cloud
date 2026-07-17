@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { GitHubIcon } from "@/components/icons/github-icon";
 import { Button } from "@/components/ui/button";
+import { clerkAuthAppearance, githubOAuthScopes } from "@/lib/clerk-appearance";
 import type { GitHubRepo } from "@/lib/github/server";
 import {
   FRAMEWORK_PRESETS,
@@ -316,7 +317,17 @@ export function NewProjectDialog({
                       them on Runway.
                     </p>
                   </div>
-                  <Button onClick={() => openUserProfile()} className="gap-2">
+                  <Button
+                    onClick={() =>
+                      openUserProfile({
+                        appearance: clerkAuthAppearance,
+                        additionalOAuthScopes: {
+                          github: [...githubOAuthScopes],
+                        },
+                      })
+                    }
+                    className="gap-2"
+                  >
                     <GitHubIcon className="h-4 w-4" />
                     Connect GitHub
                   </Button>

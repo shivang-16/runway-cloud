@@ -5,6 +5,10 @@ import {
   encryptEnvVars,
   maskEnvVars,
 } from "@/lib/crypto/env-secrets";
+import {
+  getGitHubAccessToken,
+  resolveGitHubDefaultBranch,
+} from "@/lib/github/server";
 import { removeAppFromRuntimeHost } from "@/lib/runtime/teardown";
 import { Deployment } from "@/models/deployment";
 import { Project, type ProjectDocument } from "@/models/project";
@@ -20,7 +24,7 @@ export type CreateProjectInput = {
   githubRepoId: number;
   repoFullName: string;
   repoUrl: string;
-  defaultBranch: string;
+  defaultBranch?: string;
   rootDirectory?: string;
   frameworkPreset?: string;
   buildCommand?: string;
@@ -151,6 +155,20 @@ export async function createProject(input: CreateProjectInput) {
   const rootDirectory = normalizeRootDirectory(input.rootDirectory);
   const envVars = encryptEnvVars(sanitizeEnvVars(input.envVars));
 
+  let defaultBranch = input.defaultBranch?.trim() || "";
+  if (!defaultBranch) {
+    const token = await getGitHubAccessToken(input.clerkId);
+    if (!token) {
+      throw new Error(
+        "GitHub token missing. Reconnect GitHub to create a project.",
+      );
+    }
+    defaultBranch = await resolveGitHubDefaultBranch(
+      token,
+      input.repoFullName,
+    );
+  }
+
   const slugBase = input.name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -174,7 +192,7 @@ export async function createProject(input: CreateProjectInput) {
       input.outputDirectory ?? existing.outputDirectory ?? "";
     existing.set("envVars", envVars);
     existing.markModified("envVars");
-    existing.defaultBranch = input.defaultBranch;
+    existing.defaultBranch = defaultBranch;
     await existing.save();
     return existing;
   }
@@ -188,7 +206,7 @@ export async function createProject(input: CreateProjectInput) {
     githubRepoId: input.githubRepoId,
     repoFullName: input.repoFullName,
     repoUrl: input.repoUrl,
-    defaultBranch: input.defaultBranch,
+    defaultBranch,
     rootDirectory,
     frameworkPreset: input.frameworkPreset ?? "Auto",
     buildCommand: input.buildCommand ?? "",

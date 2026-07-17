@@ -1,7 +1,10 @@
 import { connectDB } from "@/lib/db";
 import { decryptEnvVars } from "@/lib/crypto/env-secrets";
 import { analyzeRepository } from "@/lib/deploy/analyzer";
-import { getGitHubAccessToken } from "@/lib/github/server";
+import {
+  getGitHubAccessToken,
+  resolveGitHubDefaultBranch,
+} from "@/lib/github/server";
 import { resolveAppPort } from "@/lib/runtime/app-port";
 import { deployProjectToRuntimeHost } from "@/lib/runtime/deploy";
 import { hasRuntimeHostConfig, getRuntimeHostConfig } from "@/lib/runtime/config";
@@ -83,11 +86,6 @@ export async function runDeploymentPipeline(deploymentId: string) {
   const runtime = getRuntimeHostConfig();
 
   try {
-    await appendDeploymentLog(
-      deploymentId,
-      `Fetching repository ${project.repoFullName}@${project.defaultBranch}`,
-    );
-
     const githubToken = await getGitHubAccessToken(deployment.clerkId);
 
     if (!githubToken) {
@@ -96,9 +94,29 @@ export async function runDeploymentPipeline(deploymentId: string) {
       );
     }
 
+    // Always resolve the live default branch from GitHub (not a stale "main").
+    const branch = await resolveGitHubDefaultBranch(
+      githubToken,
+      project.repoFullName,
+      project.defaultBranch,
+    );
+
+    if (branch !== project.defaultBranch) {
+      await Project.findByIdAndUpdate(project._id, { defaultBranch: branch });
+      await appendDeploymentLog(
+        deploymentId,
+        `Updated default branch from "${project.defaultBranch || "unset"}" → "${branch}" (from GitHub)`,
+      );
+    }
+
+    await appendDeploymentLog(
+      deploymentId,
+      `Fetching repository ${project.repoFullName}@${branch}`,
+    );
+
     const analysis = await analyzeRepository({
       repoFullName: project.repoFullName,
-      defaultBranch: project.defaultBranch,
+      defaultBranch: branch,
       clerkId: deployment.clerkId,
       rootDirectory: project.rootDirectory ?? "./",
     });
@@ -180,7 +198,7 @@ export async function runDeploymentPipeline(deploymentId: string) {
     const result = await deployProjectToRuntimeHost({
       slug: project.slug,
       repoFullName: project.repoFullName,
-      branch: project.defaultBranch,
+      branch,
       githubToken,
       port,
       appPort,

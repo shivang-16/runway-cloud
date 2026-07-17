@@ -9,10 +9,9 @@ import {
 import { TrainFront } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { clerkAuthAppearance, githubOAuthScopes } from "@/lib/clerk-appearance";
 
-const navLinks = [
-  { label: "Product", href: "#product" },
-];
+const navLinks = [{ label: "Product", href: "#product" }];
 
 export function LandingNavbar() {
   return (
@@ -50,7 +49,15 @@ export function LandingNavbar() {
             <Button variant="outline" size="sm" asChild>
               <Link href="/dashboard">Dashboard</Link>
             </Button>
-            <UserButton />
+            <UserButton
+              appearance={clerkAuthAppearance}
+              userProfileProps={{
+                appearance: clerkAuthAppearance,
+                additionalOAuthScopes: {
+                  github: [...githubOAuthScopes],
+                },
+              }}
+            />
           </Show>
         </div>
       </div>

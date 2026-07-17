@@ -57,48 +57,4 @@ body {
   box-shadow: 0 0 20px rgba(124, 58, 237, 0.6);
 }
 
-/* Clerk auth: ensure readable text on dark cards (Tailwind can override Clerk vars) */
-.cl-rootBox,
-.cl-card,
-.cl-cardBox,
-.cl-main {
-  color: #f0f0f0;
-}
 
-.cl-headerTitle,
-.cl-headerSubtitle,
-.cl-formFieldLabel,
-.cl-formFieldLabelRow,
-.cl-socialButtonsBlockButtonText,
-.cl-footerActionText,
-.cl-dividerText {
-  color: inherit;
-}
-
-.cl-headerTitle {
-  color: #ffffff !important;
-}
-
-.cl-headerSubtitle,
-.cl-formFieldLabel,
-.cl-footerActionText,
-.cl-dividerText {
-  color: #a1a1aa !important;
-}
-
-.cl-socialButtonsBlockButtonText {
-  color: #f0f0f0 !important;
-}
-
-.cl-footerActionLink {
-  color: #a78bfa !important;
-}
-
-.cl-formFieldInput {
-  color: #171717 !important;
-  background-color: #ffffff !important;
-}
-
-.cl-formFieldInput::placeholder {
-  color: #71717a !important;
-}

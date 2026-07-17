@@ -53,7 +53,9 @@ export async function POST(request: Request) {
       githubRepoId: Number(githubRepoId),
       repoFullName,
       repoUrl,
-      defaultBranch: defaultBranch ?? "main",
+      defaultBranch: typeof defaultBranch === "string" && defaultBranch.trim()
+        ? defaultBranch.trim()
+        : undefined,
       rootDirectory,
       frameworkPreset,
       buildCommand,

@@ -41,7 +41,7 @@ export async function getGitHubUser(token: string) {
 
 export async function getGitHubRepos(token: string) {
   const response = await fetch(
-    "https://api.github.com/user/repos?per_page=100&sort=updated",
+    "https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member",
     {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -59,6 +59,51 @@ export async function getGitHubRepos(token: string) {
 
   return response.json() as Promise<GitHubRepo[]>;
 }
+
+/** Fetch a single repo (includes the live default_branch). */
+export async function getGitHubRepository(
+  token: string,
+  repoFullName: string,
+): Promise<GitHubRepo | null> {
+  const response = await fetch(
+    `https://api.github.com/repos/${repoFullName}`,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      cache: "no-store",
+    },
+  );
+
+  if (!response.ok) {
+    return null;
+  }
+
+  return response.json() as Promise<GitHubRepo>;
+}
+
+/**
+ * Prefer GitHub's current default branch over a stale DB value.
+ */
+export async function resolveGitHubDefaultBranch(
+  token: string,
+  repoFullName: string,
+  fallback?: string | null,
+): Promise<string> {
+  const repo = await getGitHubRepository(token, repoFullName);
+  const fromGithub = repo?.default_branch?.trim();
+  if (fromGithub) return fromGithub;
+
+  const fromFallback = fallback?.trim();
+  if (fromFallback) return fromFallback;
+
+  throw new Error(
+    `Could not determine default branch for ${repoFullName}. Check GitHub access and try again.`,
+  );
+}
+
 
 export async function getGitHubContextForUser() {
   const { userId } = await auth();
