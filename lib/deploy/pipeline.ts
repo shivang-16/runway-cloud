@@ -159,7 +159,7 @@ export async function runDeploymentPipeline(deploymentId: string) {
       },
     });
 
-    const liveUrl = `http://${result.hostIp}:${result.port}`;
+    const liveUrl = result.liveUrl;
 
     await appendDeploymentLog(
       deploymentId,

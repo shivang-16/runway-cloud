@@ -1,5 +1,9 @@
-import { buildGeneratedDockerfile } from "@/lib/runtime/dockerfile";
+import { buildAutoDockerfileGeneratorScript } from "@/lib/runtime/dockerfile";
 import { getRuntimeHostConfig } from "@/lib/runtime/config";
+import {
+  buildPublicAppUrl,
+  ensureAppProxyRoute,
+} from "@/lib/runtime/proxy";
 import { execSshCommand, execSshScript, type SshLineHandler } from "@/lib/runtime/ssh";
 
 export type RuntimeDeployParams = {
@@ -14,6 +18,14 @@ export type RuntimeDeployParams = {
   onLine: SshLineHandler;
 };
 
+export type RuntimeDeployResult = {
+  containerName: string;
+  port: number;
+  hostIp: string;
+  liveUrl: string;
+  hostname: string | null;
+};
+
 function shellEscape(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -23,15 +35,24 @@ export async function ensureRuntimeHostReady(onLine: SshLineHandler) {
 set -euo pipefail
 if ! command -v docker >/dev/null 2>&1; then
   echo "Installing Docker..."
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable docker
-  systemctl start docker
+  # Prefer apt packages — get.docker.com may fail on older Ubuntu
+  if apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 2>/dev/null; then
+    systemctl enable docker || true
+    systemctl start docker || true
+  else
+    curl -fsSL https://get.docker.com | sh
+    systemctl enable docker
+    systemctl start docker
+  fi
 else
   echo "Docker already installed"
 fi
 if ! command -v git >/dev/null 2>&1; then
   echo "Installing git..."
   apt-get update -qq && apt-get install -y git
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  apt-get update -qq && apt-get install -y python3
 fi
 mkdir -p /var/runway/apps
 docker info >/dev/null
@@ -44,6 +65,17 @@ echo "Runtime host ready"
   }
 }
 
+function buildDockerfileWriteBlock(hasDockerfile: boolean): string {
+  if (hasDockerfile) {
+    return 'echo "Using repository Dockerfile"';
+  }
+
+  return `
+echo "Auto-detecting stack and writing Dockerfile..."
+${buildAutoDockerfileGeneratorScript()}
+`.trim();
+}
+
 export function buildRuntimeDeployScript(params: RuntimeDeployParams): {
   script: string;
   env: Record<string, string>;
@@ -51,13 +83,6 @@ export function buildRuntimeDeployScript(params: RuntimeDeployParams): {
   const containerName = `runway-${params.slug}`.replace(/[^a-zA-Z0-9-]/g, "-");
   const imageTag = `runway-${params.slug}:${params.deploymentId.slice(-8)}`;
   const appDir = `/var/runway/apps/${params.slug}`;
-  const generatedDockerfile = params.hasDockerfile
-    ? ""
-    : buildGeneratedDockerfile(params.rootFiles);
-
-  const dockerfileBlock = params.hasDockerfile
-    ? 'echo "Using repository Dockerfile"'
-    : `cat > Dockerfile <<'RUNWAY_DOCKERFILE'\n${generatedDockerfile}\nRUNWAY_DOCKERFILE`;
 
   const script = `
 set -euo pipefail
@@ -80,7 +105,7 @@ echo "Cloning ${params.repoFullName}@${params.branch}"
 git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
 cd "$APP_DIR"
 
-${dockerfileBlock}
+${buildDockerfileWriteBlock(params.hasDockerfile)}
 
 echo "Building Docker image $IMAGE"
 docker build -t "$IMAGE" .
@@ -94,7 +119,28 @@ docker run -d \\
   -e HOSTNAME=0.0.0.0 \\
   "$IMAGE"
 
-echo "Container $CONTAINER is running"
+echo "Waiting for container to stay healthy..."
+for i in 1 2 3 4 5 6; do
+  STATUS=$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null || echo missing)
+  EXIT=$(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER" 2>/dev/null || echo 1)
+  if [ "$STATUS" = "running" ]; then
+    echo "Container is running"
+    break
+  fi
+  if [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ]; then
+    echo "Container failed (status=$STATUS exit=$EXIT). Logs:"
+    docker logs "$CONTAINER" 2>&1 | tail -n 40 || true
+    exit 1
+  fi
+  # restarting loop — give it a moment, then fail with logs
+  if [ "$i" -eq 6 ]; then
+    echo "Container did not become healthy (status=$STATUS). Logs:"
+    docker logs "$CONTAINER" 2>&1 | tail -n 40 || true
+    exit 1
+  fi
+  sleep 2
+done
+
 docker ps --filter "name=$CONTAINER"
 `;
 
@@ -109,7 +155,7 @@ docker ps --filter "name=$CONTAINER"
 
 export async function deployProjectToRuntimeHost(
   params: RuntimeDeployParams,
-): Promise<{ containerName: string; port: number; hostIp: string }> {
+): Promise<RuntimeDeployResult> {
   const config = getRuntimeHostConfig();
 
   await ensureRuntimeHostReady(params.onLine);
@@ -127,7 +173,7 @@ export async function deployProjectToRuntimeHost(
   const containerName = `runway-${params.slug}`.replace(/[^a-zA-Z0-9-]/g, "-");
 
   const verifyCode = await execSshCommand(
-    `docker ps --filter name=${shellEscape(containerName)} --format '{{.Names}}'`,
+    `docker ps --filter name=${shellEscape(containerName)} --format '{{.Names}} {{.Status}}'`,
     params.onLine,
   );
 
@@ -135,9 +181,31 @@ export async function deployProjectToRuntimeHost(
     throw new Error("Deployed container verification failed");
   }
 
+  let liveUrl = `http://${config.hostIp}:${params.port}`;
+  let hostname: string | null = null;
+
+  if (config.baseDomain) {
+    await params.onLine?.(
+      `Configuring subdomain on ${config.baseDomain}...`,
+      "stdout",
+    );
+    const route = await ensureAppProxyRoute({
+      slug: params.slug,
+      port: params.port,
+      baseDomain: config.baseDomain,
+      onLine: params.onLine,
+    });
+    hostname = route.hostname;
+    liveUrl =
+      buildPublicAppUrl(params.slug, config.baseDomain) ??
+      `http://${route.hostname}`;
+  }
+
   return {
     containerName,
     port: params.port,
     hostIp: config.hostIp,
+    liveUrl,
+    hostname,
   };
 }

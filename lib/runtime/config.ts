@@ -8,6 +8,8 @@ export type RuntimeHostConfig = {
   sshPort: number;
   sshPrivateKey: string | null;
   sshPublicKey: string | null;
+  /** e.g. runway.shivangyadav.com — apps become {slug}.{baseDomain} */
+  baseDomain: string | null;
 };
 
 function requireEnv(name: string): string {
@@ -31,6 +33,7 @@ export function getRuntimeHostConfig(): RuntimeHostConfig {
     sshPort: Number(process.env.RUNWAY_RUNTIME_SSH_PORT ?? 22),
     sshPrivateKey: process.env.SSH_PRIVATE_KEY ?? null,
     sshPublicKey: process.env.SSH_PUBLIC_KEY ?? null,
+    baseDomain: process.env.RUNWAY_BASE_DOMAIN?.trim() || null,
   };
 }
 

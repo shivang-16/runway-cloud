@@ -15,6 +15,21 @@ function commandExists(name: string) {
   return result.status === 0;
 }
 
+function shellEscape(value: string) {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Export vars inside the remote bash session (SSH does not forward local env). */
+function remoteEnvPreamble(env?: Record<string, string>) {
+  if (!env || Object.keys(env).length === 0) return "";
+
+  return (
+    Object.entries(env)
+      .map(([key, value]) => `export ${key}=${shellEscape(value)}`)
+      .join("\n") + "\n"
+  );
+}
+
 function writeTempKeyFile(): string | null {
   try {
     const key = loadSshPrivateKey();
@@ -159,8 +174,7 @@ export async function execSshScript(
   } = {},
 ): Promise<number> {
   return runSsh(["bash", "-s"], {
-    input: script,
-    env: options.env,
+    input: `${remoteEnvPreamble(options.env)}${script}`,
     onLine: options.onLine,
   });
 }
@@ -171,3 +185,29 @@ export async function execSshCommand(
 ): Promise<number> {
   return runSsh([command], { onLine });
 }
+
+/** Run a remote command and capture full stdout/stderr. */
+export async function execSshCommandCapture(
+  command: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const lines: Array<{ stream: "stdout" | "stderr"; text: string }> = [];
+
+  const code = await runSsh([command], {
+    onLine: (line, stream) => {
+      lines.push({ stream, text: line });
+    },
+  });
+
+  return {
+    code,
+    stdout: lines
+      .filter((l) => l.stream === "stdout")
+      .map((l) => l.text)
+      .join("\n"),
+    stderr: lines
+      .filter((l) => l.stream === "stderr")
+      .map((l) => l.text)
+      .join("\n"),
+  };
+}
+

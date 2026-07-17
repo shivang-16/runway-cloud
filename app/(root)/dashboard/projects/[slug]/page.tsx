@@ -4,6 +4,7 @@ import { connectDB } from "@/lib/db";
 import { getLatestDeploymentForProject } from "@/lib/deploy/pipeline";
 import { Project } from "@/models/project";
 import { ProjectDetailView } from "@/components/dashboard/project-detail-view";
+import type { DeploymentSnapshot } from "@/components/dashboard/project-panels";
 
 type ProjectPageProps = {
   params: Promise<{ slug: string }>;
@@ -37,6 +38,47 @@ export default async function ProjectPage({
   const initialDeploymentId =
     deploy ?? (latestDeployment ? String(latestDeployment._id) : null);
 
+  const initialDeployment: DeploymentSnapshot | null = latestDeployment
+    ? {
+        _id: String(latestDeployment._id),
+        status: latestDeployment.status,
+        buildStrategy: latestDeployment.buildStrategy,
+        detectedLanguage: latestDeployment.detectedLanguage,
+        detectedFramework: latestDeployment.detectedFramework,
+        hasDockerfile: latestDeployment.hasDockerfile,
+        uthoCloudId: latestDeployment.uthoCloudId,
+        containerPort: latestDeployment.containerPort,
+        containerName: latestDeployment.containerName,
+        liveUrl: latestDeployment.liveUrl,
+        error: latestDeployment.error,
+        logs: (latestDeployment.logs ?? []).map(
+          (log: {
+            timestamp?: Date | string;
+            level: "info" | "success" | "warn" | "error";
+            message: string;
+          }) => ({
+          timestamp:
+            log.timestamp instanceof Date
+              ? log.timestamp.toISOString()
+              : String(log.timestamp ?? ""),
+          level: log.level,
+          message: log.message,
+        })),
+        createdAt:
+          latestDeployment.createdAt instanceof Date
+            ? latestDeployment.createdAt.toISOString()
+            : undefined,
+        startedAt:
+          latestDeployment.startedAt instanceof Date
+            ? latestDeployment.startedAt.toISOString()
+            : undefined,
+        completedAt:
+          latestDeployment.completedAt instanceof Date
+            ? latestDeployment.completedAt.toISOString()
+            : undefined,
+      }
+    : null;
+
   return (
     <ProjectDetailView
       project={{
@@ -46,11 +88,24 @@ export default async function ProjectPage({
         repoFullName: project.repoFullName,
         repoUrl: project.repoUrl,
         defaultBranch: project.defaultBranch,
+        containerName: project.containerName ?? null,
+        containerPort: project.containerPort ?? null,
+        createdAt:
+          project.createdAt instanceof Date
+            ? project.createdAt.toISOString()
+            : undefined,
       }}
       initialDeploymentId={initialDeploymentId}
       latestDeploymentStatus={latestDeployment?.status ?? null}
       initialLiveUrl={
         latestDeployment?.liveUrl ?? project.liveUrl ?? null
+      }
+      initialDeployment={
+        initialDeploymentId &&
+        latestDeployment &&
+        String(latestDeployment._id) === initialDeploymentId
+          ? initialDeployment
+          : null
       }
     />
   );

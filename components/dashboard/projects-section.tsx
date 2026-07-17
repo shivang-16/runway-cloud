@@ -1,6 +1,7 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { useMemo, useState } from "react";
+import { LayoutGrid, List, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   EmptyProjectsIllustration,
@@ -15,36 +16,64 @@ export type DashboardProject = {
   repoUrl: string;
   defaultBranch: string;
   createdAt: string;
+  updatedAt?: string;
+  liveUrl?: string | null;
+  status?: "success" | "failed" | "running" | "queued" | null;
 };
 
 type ProjectsHeaderProps = {
   count: number;
   onNewProject: () => void;
+  query: string;
+  onQueryChange: (value: string) => void;
 };
 
-export function ProjectsHeader({ count, onNewProject }: ProjectsHeaderProps) {
+export function ProjectsHeader({
+  count,
+  onNewProject,
+  query,
+  onQueryChange,
+}: ProjectsHeaderProps) {
   return (
-    <div className="flex items-center justify-between gap-4">
-      <h1 className="text-3xl font-semibold text-white">Projects</h1>
-      <Button onClick={onNewProject} className="gap-2">
-        <Plus className="h-4 w-4" />
-        New
-      </Button>
-    </div>
-  );
-}
-
-type ProjectsToolbarProps = {
-  count: number;
-};
-
-export function ProjectsToolbar({ count }: ProjectsToolbarProps) {
-  return (
-    <div className="mt-6 flex items-center justify-between text-sm text-zinc-500">
-      <div className="flex items-center gap-4">
-        <span>{count} Project{count === 1 ? "" : "s"}</span>
-        <span className="text-zinc-600">|</span>
-        <button className="hover:text-zinc-300">Sort By: Recent Activity</button>
+    <div className="flex flex-wrap items-center gap-3">
+      <div className="min-w-0">
+        <p className="text-sm text-zinc-400">
+          All Projects{" "}
+          <span className="text-zinc-600">· {count}</span>
+        </p>
+      </div>
+      <div className="mx-auto hidden text-sm text-zinc-500 md:block">Overview</div>
+      <div className="ml-auto flex flex-1 items-center justify-end gap-2 sm:flex-initial">
+        <div className="relative min-w-[180px] flex-1 sm:w-64 sm:flex-none">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+          <input
+            value={query}
+            onChange={(e) => onQueryChange(e.target.value)}
+            placeholder="Search Projects…"
+            className="h-8 w-full rounded-md border border-white/[0.08] bg-black pl-8 pr-3 text-sm text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-white/20"
+          />
+        </div>
+        <div className="hidden items-center rounded-md border border-white/[0.08] p-0.5 sm:flex">
+          <button
+            type="button"
+            className="rounded px-1.5 py-1 text-zinc-300 bg-white/[0.06]"
+            aria-label="Grid view"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            className="rounded px-1.5 py-1 text-zinc-600"
+            aria-label="List view"
+            disabled
+          >
+            <List className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <Button onClick={onNewProject} size="sm" className="h-8 gap-1.5 px-3">
+          <Plus className="h-3.5 w-3.5" />
+          Add New
+        </Button>
       </div>
     </div>
   );
@@ -59,15 +88,14 @@ export function EmptyProjectsState({ onCreateProject }: EmptyProjectsStateProps)
     <button
       type="button"
       onClick={onCreateProject}
-      className="mt-8 flex w-full flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#13151a]/50 px-6 py-16 text-center transition-colors hover:border-violet-500/30 hover:bg-[#13151a]"
+      className="flex w-full flex-col items-center justify-center rounded-xl border border-dashed border-white/[0.1] bg-[#0a0a0a]/60 px-6 py-16 text-center transition-colors hover:border-white/20"
     >
       <EmptyProjectsIllustration />
-      <h2 className="mt-8 text-2xl font-semibold text-white">
-        Create a New Project
+      <h2 className="mt-8 text-xl font-semibold text-white">
+        Create a new project
       </h2>
-      <p className="mt-3 max-w-lg text-sm leading-relaxed text-zinc-400">
-        Deploy a GitHub Repository, provision a database, or create an empty
-        project to start from local.
+      <p className="mt-2 max-w-md text-sm text-zinc-500">
+        Import a GitHub repository and deploy it to your shared Runway runtime.
       </p>
     </button>
   );
@@ -79,17 +107,36 @@ type ProjectsGridProps = {
 
 export function ProjectsGrid({ projects }: ProjectsGridProps) {
   return (
-    <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-2 2xl:grid-cols-3">
       {projects.map((project) => (
         <ProjectCard
           key={project._id}
           name={project.name}
           slug={project.slug}
           repoFullName={project.repoFullName}
-          serviceCount={1}
-          onlineCount={0}
+          defaultBranch={project.defaultBranch}
+          liveUrl={project.liveUrl}
+          updatedAt={project.updatedAt ?? project.createdAt}
+          status={project.status}
         />
       ))}
     </div>
   );
+}
+
+export function useFilteredProjects(projects: DashboardProject[], query: string) {
+  return useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q) ||
+        p.repoFullName.toLowerCase().includes(q),
+    );
+  }, [projects, query]);
+}
+
+export function useProjectSearchState() {
+  return useState("");
 }

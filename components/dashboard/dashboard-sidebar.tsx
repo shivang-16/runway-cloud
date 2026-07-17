@@ -1,86 +1,87 @@
 "use client";
 
-import {
-  BookOpen,
-  FolderKanban,
-  LayoutTemplate,
-  Settings,
-  TrainFront,
-  Users,
-} from "lucide-react";
 import Link from "next/link";
-import { UserButton } from "@clerk/nextjs";
+import { usePathname } from "next/navigation";
+import {
+  Activity,
+  FolderKanban,
+  TrainFront,
+} from "lucide-react";
+import { UserButton, useUser } from "@clerk/nextjs";
 import { cn } from "@/lib/utils";
 
 const navItems = [
-  { label: "Projects", href: "/dashboard", icon: FolderKanban, active: true },
-  { label: "Templates", href: "#", icon: LayoutTemplate },
-];
-
-const manageItems = [
-  { label: "Usage", href: "#", icon: Users },
-  { label: "Settings", href: "#", icon: Settings },
+  { label: "Projects", href: "/dashboard", icon: FolderKanban },
+  { label: "Usage", href: "/dashboard#usage", icon: Activity },
 ];
 
 export function DashboardSidebar() {
+  const pathname = usePathname();
+  const { user } = useUser();
+
   return (
-    <aside className="flex h-screen w-64 shrink-0 flex-col border-r border-white/10 bg-[#0b0c10]">
-      <div className="flex items-center justify-between border-b border-white/10 px-4 py-4">
-        <Link href="/" className="flex items-center gap-2 text-white">
-          <TrainFront className="h-5 w-5 text-violet-400" />
-          <span className="font-semibold">Runway</span>
+    <aside className="flex h-screen w-[240px] shrink-0 flex-col border-r border-[#1f1f1f] bg-black">
+      <div className="flex items-center gap-2.5 px-4 py-4">
+        <Link href="/dashboard" className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-white text-black">
+            <TrainFront className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium text-white">
+              {user?.firstName
+                ? `${user.firstName}'s projects`
+                : "Runway"}
+            </p>
+            <p className="text-[11px] text-[#888]">Hobby</p>
+          </div>
         </Link>
+      </div>
+
+      <nav className="flex-1 space-y-0.5 px-2 py-2">
+        {navItems.map((item) => {
+          const isProjects = item.label === "Projects";
+          const active = isProjects
+            ? pathname.startsWith("/dashboard")
+            : pathname === item.href;
+
+          return (
+            <Link
+              key={item.label}
+              href={item.href}
+              className={cn(
+                "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors",
+                active
+                  ? "bg-[#1a1a1a] text-white"
+                  : "text-[#888] hover:bg-white/[0.04] hover:text-zinc-200",
+              )}
+            >
+              <item.icon className="h-4 w-4 shrink-0" />
+              {item.label}
+            </Link>
+          );
+        })}
+      </nav>
+
+      <div className="flex items-center gap-2.5 border-t border-[#1f1f1f] px-3 py-3">
         <UserButton
+          appearance={{
+            elements: {
+              avatarBox: "h-7 w-7",
+            },
+          }}
           userProfileProps={{
             additionalOAuthScopes: {
               github: ["repo", "read:user"],
             },
           }}
         />
-      </div>
-
-      <nav className="flex-1 space-y-1 p-3">
-        {navItems.map((item) => (
-          <Link
-            key={item.label}
-            href={item.href}
-            className={cn(
-              "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
-              item.active
-                ? "bg-violet-600/20 text-violet-200"
-                : "text-zinc-400 hover:bg-white/5 hover:text-white",
-            )}
-          >
-            <item.icon className="h-4 w-4" />
-            {item.label}
-          </Link>
-        ))}
-
-        <div className="pt-4">
-          <p className="px-3 pb-2 text-xs font-medium uppercase tracking-wider text-zinc-600">
-            Manage
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-xs text-zinc-300">
+            {user?.username ||
+              user?.primaryEmailAddress?.emailAddress ||
+              "Account"}
           </p>
-          {manageItems.map((item) => (
-            <Link
-              key={item.label}
-              href={item.href}
-              className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-zinc-400 transition-colors hover:bg-white/5 hover:text-white"
-            >
-              <item.icon className="h-4 w-4" />
-              {item.label}
-            </Link>
-          ))}
         </div>
-      </nav>
-
-      <div className="space-y-1 border-t border-white/10 p-3">
-        <Link
-          href="#"
-          className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-zinc-500 hover:text-zinc-300"
-        >
-          <BookOpen className="h-4 w-4" />
-          Docs
-        </Link>
       </div>
     </aside>
   );

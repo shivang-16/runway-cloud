@@ -59,7 +59,15 @@ export function DeploymentLogViewer({
     }
 
     let active = true;
+    let interval: ReturnType<typeof setInterval> | null = null;
     setLoading(true);
+
+    const stopPolling = () => {
+      if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
 
     const fetchDeployment = async () => {
       try {
@@ -72,19 +80,27 @@ export function DeploymentLogViewer({
         onStatusChange?.(data.deployment.status);
         onLiveUrlChange?.(data.deployment.liveUrl ?? null);
         setLoading(false);
+
+        // Stop once deploy is finished — no need to keep hitting the API
+        if (
+          data.deployment.status === "success" ||
+          data.deployment.status === "failed"
+        ) {
+          stopPolling();
+        }
       } catch {
         if (active) setLoading(false);
       }
     };
 
     void fetchDeployment();
-    const interval = setInterval(() => {
+    interval = setInterval(() => {
       void fetchDeployment();
     }, 1500);
 
     return () => {
       active = false;
-      clearInterval(interval);
+      stopPolling();
     };
   }, [deploymentId, onStatusChange, onLiveUrlChange]);
 
