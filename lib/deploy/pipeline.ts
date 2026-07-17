@@ -165,7 +165,7 @@ export async function runDeploymentPipeline(deploymentId: string) {
     } else {
       await appendDeploymentLog(
         deploymentId,
-        "No Dockerfile found — generating Node.js Dockerfile on runtime host",
+        `No Dockerfile found — generating ${analysis.language} Dockerfile on runtime host`,
         "warn",
       );
     }

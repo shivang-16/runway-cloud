@@ -65,9 +65,13 @@ function detectFromFiles(
 
         if (deps.next) return { language: "Node.js", framework: "Next.js" };
         if (deps.nuxt) return { language: "Node.js", framework: "Nuxt" };
+        if (deps.astro) return { language: "Node.js", framework: "Astro" };
+        if (deps["@sveltejs/kit"])
+          return { language: "Node.js", framework: "SvelteKit" };
         if (deps.express) return { language: "Node.js", framework: "Express" };
-        if (deps["@remix-run/react"])
+        if (deps["@remix-run/react"] || deps["@remix-run/node"])
           return { language: "Node.js", framework: "Remix" };
+        if (deps.vite) return { language: "Node.js", framework: "Vite" };
         if (deps.react) return { language: "Node.js", framework: "React" };
         if (deps.vue) return { language: "Node.js", framework: "Vue" };
       } catch {
@@ -78,7 +82,27 @@ function detectFromFiles(
     return { language: "Node.js", framework: null };
   }
 
-  if (rootFiles.includes("requirements.txt") || rootFiles.includes("pyproject.toml")) {
+  const isPython =
+    rootFiles.includes("requirements.txt") ||
+    rootFiles.includes("pyproject.toml") ||
+    rootFiles.includes("Pipfile") ||
+    rootFiles.includes("uv.lock");
+
+  if (isPython) {
+    const blob = (
+      (fileContents["requirements.txt"] ?? "") +
+      "\n" +
+      (fileContents["pyproject.toml"] ?? "")
+    ).toLowerCase();
+
+    if (blob.includes("streamlit"))
+      return { language: "Python", framework: "Streamlit" };
+    if (blob.includes("fastapi"))
+      return { language: "Python", framework: "FastAPI" };
+    if (blob.includes("django") || rootFiles.includes("manage.py"))
+      return { language: "Python", framework: "Django" };
+    if (blob.includes("flask"))
+      return { language: "Python", framework: "Flask" };
     return { language: "Python", framework: null };
   }
 
@@ -91,11 +115,21 @@ function detectFromFiles(
   }
 
   if (rootFiles.includes("Gemfile")) {
-    return { language: "Ruby", framework: "Rails" };
+    const gem = (fileContents["Gemfile"] ?? "").toLowerCase();
+    if (gem.includes("rails")) return { language: "Ruby", framework: "Rails" };
+    return { language: "Ruby", framework: null };
   }
 
-  if (rootFiles.includes("pom.xml") || rootFiles.includes("build.gradle")) {
+  if (rootFiles.includes("pom.xml") || rootFiles.includes("build.gradle") || rootFiles.includes("build.gradle.kts")) {
     return { language: "Java", framework: null };
+  }
+
+  if (rootFiles.includes("composer.json") || rootFiles.includes("index.php")) {
+    return { language: "PHP", framework: null };
+  }
+
+  if (rootFiles.includes("index.html")) {
+    return { language: "Static", framework: "HTML" };
   }
 
   return { language: "Unknown", framework: null };
@@ -135,18 +169,28 @@ export async function analyzeRepository(input: {
     rootFiles.includes("docker-compose.yaml");
 
   const fileContents: Record<string, string> = {};
-  const packagePath = rootDir ? `${rootDir}/package.json` : "package.json";
   const dockerfilePath = rootDir ? `${rootDir}/Dockerfile` : "Dockerfile";
 
-  if (rootFiles.includes("package.json")) {
-    const text = await fetchFileText(
-      input.repoFullName,
-      packagePath,
-      token,
-      input.defaultBranch,
-    );
-    if (text) fileContents["package.json"] = text;
-  }
+  const filesToFetch = [
+    "package.json",
+    "requirements.txt",
+    "pyproject.toml",
+    "Gemfile",
+  ] as const;
+
+  await Promise.all(
+    filesToFetch.map(async (name) => {
+      if (!rootFiles.includes(name)) return;
+      const path = rootDir ? `${rootDir}/${name}` : name;
+      const text = await fetchFileText(
+        input.repoFullName,
+        path,
+        token,
+        input.defaultBranch,
+      );
+      if (text) fileContents[name] = text;
+    }),
+  );
 
   const dockerfilePreview = hasDockerfile
     ? await fetchFileText(
