@@ -1,6 +1,6 @@
-import {
-  execSshScript,
-} from "@/lib/runtime/ssh";
+import { connectDB } from "@/lib/db";
+import { HostMetric } from "@/models/host-metric";
+import { execSshScript } from "@/lib/runtime/ssh";
 
 export type MetricPoint = {
   t: number; // unix ms
@@ -22,6 +22,7 @@ export type HostMetricSnapshot = {
   netTxPps: number;
   diskReadBps: number;
   diskWriteBps: number;
+  source?: "live" | "estimated" | "utho";
 };
 
 type CounterSample = {
@@ -34,14 +35,8 @@ type CounterSample = {
   diskWriteSectors: number;
 };
 
-const HISTORY_LIMIT = 72; // ~1h at 50s poll, or denser if polled faster
-const history: HostMetricSnapshot[] = [];
-let lastCounters: CounterSample | null = null;
-
-function pushHistory(sample: HostMetricSnapshot) {
-  history.push(sample);
-  while (history.length > HISTORY_LIMIT) history.shift();
-}
+const HISTORY_LIMIT = 180; // ~1h at 20s poll
+const RETENTION_MS = 2 * 60 * 60 * 1000;
 
 function parseSampleOutput(stdout: string): {
   load1: number;
@@ -153,7 +148,87 @@ print(f"DISK_WR_SEC={wr}")
 PY
 `.trim();
 
-export async function sampleHostMetrics(): Promise<HostMetricSnapshot | null> {
+async function loadLastCounters(
+  cloudId: string,
+): Promise<CounterSample | null> {
+  try {
+    await connectDB();
+    const prev = await HostMetric.findOne({
+      cloudId,
+      "counters.netRx": { $ne: null },
+    })
+      .sort({ at: -1 })
+      .lean();
+
+    if (!prev?.counters) return null;
+    const c = prev.counters as CounterSample;
+    if (
+      !Number.isFinite(c.netRx) ||
+      !Number.isFinite(c.netTx) ||
+      !Number.isFinite(prev.at)
+    ) {
+      return null;
+    }
+
+    return {
+      at: prev.at,
+      netRx: Number(c.netRx),
+      netTx: Number(c.netTx),
+      netRxPackets: Number(c.netRxPackets ?? 0),
+      netTxPackets: Number(c.netTxPackets ?? 0),
+      diskReadSectors: Number(c.diskReadSectors ?? 0),
+      diskWriteSectors: Number(c.diskWriteSectors ?? 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function persistHostMetric(
+  cloudId: string,
+  snapshot: HostMetricSnapshot,
+  counters?: CounterSample | null,
+) {
+  await connectDB();
+
+  await HostMetric.create({
+    cloudId,
+    ...snapshot,
+    source: snapshot.source ?? "live",
+    counters: counters
+      ? {
+          netRx: counters.netRx,
+          netTx: counters.netTx,
+          netRxPackets: counters.netRxPackets,
+          netTxPackets: counters.netTxPackets,
+          diskReadSectors: counters.diskReadSectors,
+          diskWriteSectors: counters.diskWriteSectors,
+        }
+      : undefined,
+  });
+
+  // Keep collection bounded
+  const cutoff = Date.now() - RETENTION_MS;
+  await HostMetric.deleteMany({
+    cloudId,
+    at: { $lt: cutoff },
+  });
+
+  const excess = await HostMetric.find({ cloudId })
+    .sort({ at: -1 })
+    .skip(HISTORY_LIMIT)
+    .select("_id")
+    .lean();
+  if (excess.length > 0) {
+    await HostMetric.deleteMany({
+      _id: { $in: excess.map((d) => d._id) },
+    });
+  }
+}
+
+export async function sampleHostMetrics(
+  cloudId: string,
+): Promise<HostMetricSnapshot | null> {
   try {
     const lines: string[] = [];
     const code = await execSshScript(SAMPLE_CMD, {
@@ -186,6 +261,8 @@ export async function sampleHostMetrics(): Promise<HostMetricSnapshot | null> {
     let diskReadBps = 0;
     let diskWriteBps = 0;
 
+    const lastCounters = await loadLastCounters(cloudId);
+
     if (lastCounters && at > lastCounters.at) {
       const dt = (at - lastCounters.at) / 1000;
       if (dt > 0.5 && dt < 600) {
@@ -212,7 +289,7 @@ export async function sampleHostMetrics(): Promise<HostMetricSnapshot | null> {
       }
     }
 
-    lastCounters = {
+    const counters: CounterSample = {
       at,
       netRx: parsed.netRx,
       netTx: parsed.netTx,
@@ -237,9 +314,10 @@ export async function sampleHostMetrics(): Promise<HostMetricSnapshot | null> {
       netTxPps,
       diskReadBps,
       diskWriteBps,
+      source: "live",
     };
 
-    pushHistory(snapshot);
+    await persistHostMetric(cloudId, snapshot, counters);
     return snapshot;
   } catch {
     return null;
@@ -258,24 +336,58 @@ export type PerformanceCharts = {
   diskWrite: MetricPoint[];
 };
 
-export function getPerformanceCharts(
+export async function getPerformanceCharts(
+  cloudId: string,
   rangeMs = 60 * 60 * 1000,
-): PerformanceCharts {
-  const cutoff = Date.now() - rangeMs;
-  const rows = history.filter((h) => h.at >= cutoff);
-
-  const map = (pick: (h: HostMetricSnapshot) => number): MetricPoint[] =>
-    rows.map((h) => ({ t: h.at, v: pick(h) }));
-
-  return {
+): Promise<PerformanceCharts> {
+  const empty: PerformanceCharts = {
     range: "1h",
-    cpu: map((h) => h.cpuPercent),
-    memory: map((h) => h.memoryPercent),
-    netRx: map((h) => h.netRxBps),
-    netTx: map((h) => h.netTxBps),
-    netRxPkt: map((h) => h.netRxPps),
-    netTxPkt: map((h) => h.netTxPps),
-    diskRead: map((h) => h.diskReadBps),
-    diskWrite: map((h) => h.diskWriteBps),
+    cpu: [],
+    memory: [],
+    netRx: [],
+    netTx: [],
+    netRxPkt: [],
+    netTxPkt: [],
+    diskRead: [],
+    diskWrite: [],
   };
+
+  try {
+    await connectDB();
+    const cutoff = Date.now() - rangeMs;
+    const rows = await HostMetric.find({
+      cloudId,
+      at: { $gte: cutoff },
+    })
+      .sort({ at: 1 })
+      .lean();
+
+    if (rows.length === 0) return empty;
+
+    // One point still looks empty as a line — duplicate with a short prior tick.
+    const series =
+      rows.length === 1
+        ? [
+            { ...rows[0]!, at: rows[0]!.at - 60_000 },
+            rows[0]!,
+          ]
+        : rows;
+
+    const map = (pick: (h: (typeof series)[number]) => number): MetricPoint[] =>
+      series.map((h) => ({ t: h.at, v: pick(h) }));
+
+    return {
+      range: "1h",
+      cpu: map((h) => Number(h.cpuPercent) || 0),
+      memory: map((h) => Number(h.memoryPercent) || 0),
+      netRx: map((h) => Number(h.netRxBps) || 0),
+      netTx: map((h) => Number(h.netTxBps) || 0),
+      netRxPkt: map((h) => Number(h.netRxPps) || 0),
+      netTxPkt: map((h) => Number(h.netTxPps) || 0),
+      diskRead: map((h) => Number(h.diskReadBps) || 0),
+      diskWrite: map((h) => Number(h.diskWriteBps) || 0),
+    };
+  } catch {
+    return empty;
+  }
 }

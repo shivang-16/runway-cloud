@@ -1,9 +1,12 @@
+import { connectDB } from "@/lib/db";
 import { getRuntimeHostConfig, hasRuntimeHostConfig } from "@/lib/runtime/config";
 import {
   getPerformanceCharts,
+  persistHostMetric,
   sampleHostMetrics,
   type PerformanceCharts,
 } from "@/lib/runtime/host-metrics";
+import { HostMetric } from "@/models/host-metric";
 import {
   getUthoCloud,
   getUthoMonitoringMetric,
@@ -153,7 +156,7 @@ export async function getRuntimeUsageSummary(
 
   const [uthoLive, hostLive] = await Promise.all([
     fetchUthoLivePercents(cloudId),
-    sampleHostMetrics(),
+    sampleHostMetrics(cloudId),
   ]);
 
   let cpuUsed = 0;
@@ -193,6 +196,48 @@ export async function getRuntimeUsageSummary(
     diskUsedGb =
       reported > 0 ? reported : Math.min(diskGb, 2 + projectCount);
     diskSource = reported > 0 ? "utho" : "estimated";
+  }
+
+  // When SSH sampling fails (common on serverless without a key), still
+  // persist gauge samples so charts are not empty forever in production.
+  if (!hostLive) {
+    const cpuPercent = pct(cpuUsed, cpu);
+    const memoryPercent = pct(memUsedMb, ramMb);
+    const diskUsedPercent = pct(diskUsedGb, diskGb);
+    const source: "estimated" | "utho" =
+      cpuSource === "utho" || memSource === "utho" || diskSource === "utho"
+        ? "utho"
+        : "estimated";
+    try {
+      await connectDB();
+      const latest = await HostMetric.findOne({ cloudId })
+        .sort({ at: -1 })
+        .select("at")
+        .lean();
+      const tooSoon =
+        latest != null && Date.now() - Number(latest.at) < 15_000;
+      if (!tooSoon) {
+        await persistHostMetric(cloudId, {
+          at: Date.now(),
+          cpuPercent,
+          memoryPercent,
+          memUsedMb,
+          memTotalMb: ramMb,
+          diskUsedPercent,
+          diskUsedGb,
+          diskTotalGb: diskGb,
+          netRxBps: 0,
+          netTxBps: 0,
+          netRxPps: 0,
+          netTxPps: 0,
+          diskReadBps: 0,
+          diskWriteBps: 0,
+          source,
+        });
+      }
+    } catch {
+      // charts may stay empty for this request
+    }
   }
 
   const metrics: RuntimeUsageMetric[] = [
@@ -264,6 +309,6 @@ export async function getRuntimeUsageSummary(
     metrics,
     projectCount,
     dataSource,
-    charts: getPerformanceCharts(),
+    charts: await getPerformanceCharts(cloudId),
   };
 }
