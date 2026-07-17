@@ -1,7 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { Client, type ClientChannel } from "ssh2";
 import { getRuntimeHostConfig } from "@/lib/runtime/config";
 import { loadSshPrivateKey } from "@/lib/runtime/ssh-key";
 
@@ -9,11 +6,6 @@ export type SshLineHandler = (
   line: string,
   stream: "stdout" | "stderr",
 ) => void | Promise<void>;
-
-function commandExists(name: string) {
-  const result = spawnSync("which", [name], { stdio: "ignore" });
-  return result.status === 0;
-}
 
 function shellEscape(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -30,148 +22,130 @@ function remoteEnvPreamble(env?: Record<string, string>) {
   );
 }
 
-function writeTempKeyFile(): string | null {
-  try {
-    const key = loadSshPrivateKey();
-    const keyPath = path.join(
-      os.tmpdir(),
-      `runway-ssh-${process.pid}-${Date.now()}`,
-    );
-    fs.writeFileSync(keyPath, key, { mode: 0o600 });
-    return keyPath;
-  } catch {
-    return null;
-  }
-}
-
-function runSsh(
-  args: string[],
-  options: {
-    input?: string;
-    env?: Record<string, string>;
-    onLine?: SshLineHandler;
-  } = {},
-): Promise<number> {
+/**
+ * Opens a connection to the runtime host. Implemented with the pure-JS `ssh2`
+ * client (not the system `ssh`/`sshpass` binaries) so this works in serverless
+ * runtimes like Vercel, which don't ship SSH binaries or a package manager.
+ */
+function connect(): Promise<Client> {
   const config = getRuntimeHostConfig();
   const password = process.env.RUNWAY_RUNTIME_SSH_PASSWORD;
-  const keyPath = password ? null : writeTempKeyFile();
 
-  if (!password && !keyPath) {
-    throw new Error(
-      "SSH credentials missing. Set SSH_PRIVATE_KEY or RUNWAY_RUNTIME_SSH_PASSWORD in .env.local",
-    );
+  let privateKey: string | undefined;
+  if (!password) {
+    // Throws with a helpful message if no credentials are configured at all.
+    privateKey = loadSshPrivateKey();
   }
-
-  if (password && !commandExists("sshpass")) {
-    throw new Error(
-      "RUNWAY_RUNTIME_SSH_PASSWORD is set but sshpass is not installed. Run: brew install hudochenkov/sshpass/sshpass",
-    );
-  }
-
-  const sshTarget = `${config.sshUser}@${config.hostIp}`;
-  const commonSshOpts = [
-    "-o",
-    "StrictHostKeyChecking=no",
-    "-o",
-    "UserKnownHostsFile=/dev/null",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=4",
-    "-o",
-    "TCPKeepAlive=yes",
-    "-o",
-    "ConnectTimeout=20",
-    "-p",
-    String(config.sshPort),
-  ];
-
-  const spawnArgs = password
-    ? [
-        "sshpass",
-        [
-          "-p",
-          password,
-          "ssh",
-          ...commonSshOpts,
-          "-o",
-          "PreferredAuthentications=password",
-          "-o",
-          "PubkeyAuthentication=no",
-          sshTarget,
-          ...args,
-        ],
-      ]
-    : [
-        "ssh",
-        [
-          "-i",
-          keyPath!,
-          ...commonSshOpts,
-          sshTarget,
-          ...args,
-        ],
-      ];
-
-  const [command, commandArgs] = spawnArgs as [string, string[]];
 
   return new Promise((resolve, reject) => {
-    const child = spawn(command, commandArgs, {
-      env: { ...process.env, ...options.env },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const conn = new Client();
 
-    let stdoutBuffer = "";
-    let stderrBuffer = "";
+    conn.on("ready", () => resolve(conn));
+    conn.on("error", reject);
 
-    const flush = async (
-      buffer: string,
-      stream: "stdout" | "stderr",
-      final = false,
-    ) => {
-      const chunks = final ? [buffer] : buffer.split("\n");
-      const remainder = final ? "" : chunks.pop() ?? "";
-
-      for (const chunk of chunks) {
-        const line = chunk.replace(/\r$/, "");
-        if (line) await options.onLine?.(line, stream);
-      }
-
-      return remainder;
-    };
-
-    child.stdout.on("data", (chunk) => {
-      stdoutBuffer += String(chunk);
-      void flush(stdoutBuffer, "stdout").then((rest) => {
-        stdoutBuffer = rest;
-      });
-    });
-
-    child.stderr.on("data", (chunk) => {
-      stderrBuffer += String(chunk);
-      void flush(stderrBuffer, "stderr").then((rest) => {
-        stderrBuffer = rest;
-      });
-    });
-
-    child.on("error", (error) => {
-      if (keyPath) fs.unlink(keyPath, () => undefined);
-      reject(error);
-    });
-
-    child.on("close", async (code) => {
-      if (stdoutBuffer) await flush(stdoutBuffer, "stdout", true);
-      if (stderrBuffer) await flush(stderrBuffer, "stderr", true);
-      if (keyPath) fs.unlink(keyPath, () => undefined);
-      resolve(code ?? 1);
-    });
-
-    if (options.input) {
-      child.stdin.write(options.input);
+    if (password) {
+      // Some sshd configs require keyboard-interactive even when password
+      // auth is intended; answer any prompt with the configured password.
+      conn.on(
+        "keyboard-interactive",
+        (_name, _instructions, _lang, prompts, finish) => {
+          finish(prompts.map(() => password));
+        },
+      );
     }
 
-    child.stdin.end();
+    conn.connect({
+      host: config.hostIp,
+      port: config.sshPort,
+      username: config.sshUser,
+      readyTimeout: 20_000,
+      keepaliveInterval: 15_000,
+      keepaliveCountMax: 4,
+      ...(password
+        ? { password, tryKeyboard: true }
+        : { privateKey }),
+    });
   });
+}
+
+/** Run a command/script over an already-open connection, streaming output line by line. */
+function execOnConnection(
+  conn: Client,
+  command: string,
+  input: string | undefined,
+  onLine?: SshLineHandler,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    conn.exec(command, (err, stream: ClientChannel) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+
+      let stdoutBuffer = "";
+      let stderrBuffer = "";
+
+      const flush = async (
+        buffer: string,
+        streamName: "stdout" | "stderr",
+        final = false,
+      ) => {
+        const chunks = final ? [buffer] : buffer.split("\n");
+        const remainder = final ? "" : chunks.pop() ?? "";
+
+        for (const chunk of chunks) {
+          const line = chunk.replace(/\r$/, "");
+          if (line) await onLine?.(line, streamName);
+        }
+
+        return remainder;
+      };
+
+      stream.on("data", (chunk: Buffer) => {
+        stdoutBuffer += chunk.toString("utf8");
+        void flush(stdoutBuffer, "stdout").then((rest) => {
+          stdoutBuffer = rest;
+        });
+      });
+
+      stream.stderr.on("data", (chunk: Buffer) => {
+        stderrBuffer += chunk.toString("utf8");
+        void flush(stderrBuffer, "stderr").then((rest) => {
+          stderrBuffer = rest;
+        });
+      });
+
+      stream.on("close", async (code: number | null) => {
+        if (stdoutBuffer) await flush(stdoutBuffer, "stdout", true);
+        if (stderrBuffer) await flush(stderrBuffer, "stderr", true);
+        resolve(code ?? 1);
+      });
+
+      if (input !== undefined) {
+        stream.end(input);
+      } else {
+        stream.end();
+      }
+    });
+  });
+}
+
+/** Connect, run `fn`, and always close the connection afterwards. Connection failures resolve to 255 (mirrors the `ssh` binary's exit code for transport failures) so retry helpers keep working. */
+async function withConnection(
+  fn: (conn: Client) => Promise<number>,
+): Promise<number> {
+  let conn: Client;
+  try {
+    conn = await connect();
+  } catch {
+    return 255;
+  }
+
+  try {
+    return await fn(conn);
+  } finally {
+    conn.end();
+  }
 }
 
 export async function execSshScript(
@@ -181,10 +155,14 @@ export async function execSshScript(
     onLine?: SshLineHandler;
   } = {},
 ): Promise<number> {
-  return runSsh(["bash", "-s"], {
-    input: `${remoteEnvPreamble(options.env)}${script}`,
-    onLine: options.onLine,
-  });
+  return withConnection((conn) =>
+    execOnConnection(
+      conn,
+      "bash -s",
+      `${remoteEnvPreamble(options.env)}${script}`,
+      options.onLine,
+    ),
+  );
 }
 
 /** Retry a full remote bash script (handles sshd connection resets). */
@@ -232,7 +210,9 @@ export async function execSshCommand(
   command: string,
   onLine?: SshLineHandler,
 ): Promise<number> {
-  return runSsh([command], { onLine });
+  return withConnection((conn) =>
+    execOnConnection(conn, command, undefined, onLine),
+  );
 }
 
 /** Retry a remote command a few times (handles brief SSH drops). */
@@ -269,10 +249,8 @@ export async function execSshCommandCapture(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const lines: Array<{ stream: "stdout" | "stderr"; text: string }> = [];
 
-  const code = await runSsh([command], {
-    onLine: (line, stream) => {
-      lines.push({ stream, text: line });
-    },
+  const code = await execSshCommand(command, (line, stream) => {
+    lines.push({ stream, text: line });
   });
 
   return {
@@ -287,4 +265,3 @@ export async function execSshCommandCapture(
       .join("\n"),
   };
 }
-
